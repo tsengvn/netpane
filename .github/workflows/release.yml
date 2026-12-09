@@ -221,6 +221,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download all packaged artifacts
         uses: actions/download-artifact@v4
         with:
@@ -233,10 +236,11 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" release-assets/* --clobber
+          if gh release view "${TAG}" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber -R "${GITHUB_REPOSITORY}"
           else
             gh release create "${TAG}" release-assets/* \
+              -R "${GITHUB_REPOSITORY}" \
               --title "Netpane ${TAG}" \
               --generate-notes
           fi
