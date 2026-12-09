@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Tauri Frontend
+node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/gen/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# Netpane Runtime / Captures
+*.har.zst
+*.netpane
+*.arena
+.netpane-local/
+
+# Local-only workspace directories
+/scripts/
+/docs/
+/specs/
+/leo-*/
+/howard-*/
+/amy-*/

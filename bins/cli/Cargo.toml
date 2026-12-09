@@ -1,0 +1,28 @@
+[package]
+name = "netpane"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "netpane"
+path = "src/main.rs"
+
+[dependencies]
+bytes = { workspace = true }
+clap = { workspace = true }
+flow-store = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+os-sys = { workspace = true }
+proxy-domain = { workspace = true }
+proxy-engine = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

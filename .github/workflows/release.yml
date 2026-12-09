@@ -1,0 +1,242 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag label for dry-run packaging"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-gates:
+    name: Workspace Verification Gates (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install desktop frontend dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Run desktop frontend tests
+        run: pnpm --dir apps/desktop test -- --run
+
+      - name: Build desktop frontend bundle
+        run: pnpm --dir apps/desktop build
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Cargo workspace tests
+        run: cargo test --workspace
+
+  package-windows:
+    name: Package Windows x64 (.exe NSIS, .msi WiX & netpane.exe)
+    needs: verify-gates
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install desktop frontend dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Build desktop frontend bundle (dist/)
+        shell: pwsh
+        run: pnpm --dir apps/desktop build
+
+      - name: Build release CLI binary (netpane.exe)
+        shell: pwsh
+        run: |
+          cargo build --release -p netpane
+          ./target/release/netpane.exe --version
+          ./target/release/netpane.exe bench-soak --flows 100000 --json
+
+      - name: Build Tauri v2 Windows installers (.exe NSIS & .msi WiX)
+        shell: pwsh
+        run: |
+          pnpm --dir apps/desktop dlx @tauri-apps/cli@^2 build --bundles nsis,msi
+          $verifyOut = (& ./target/release/netpane-desktop.exe --verify-embedded-assets | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Embedded frontend verification failed: $verifyOut" }
+          Write-Host "Embedded frontend verified: $verifyOut"
+
+      - name: Collect Windows release artifacts & checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release/windows | Out-Null
+          Copy-Item target/release/netpane.exe dist-release/windows/netpane-windows-x86_64.exe
+          Copy-Item target/release/bundle/nsis/*.exe dist-release/windows/
+          Copy-Item target/release/bundle/msi/*.msi dist-release/windows/
+          Get-ChildItem dist-release/windows -File | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Encoding UTF8 dist-release/windows/SHA256SUMS-windows.txt
+          Get-ChildItem dist-release/windows | Format-Table Name, Length
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: netpane-windows-x64
+          path: dist-release/windows/*
+          if-no-files-found: error
+
+  package-macos:
+    name: Package macOS Universal (.app, .dmg & universal netpane CLI)
+    needs: verify-gates
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with Apple Silicon & Intel targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install desktop frontend dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Build universal macOS CLI binary (lipo arm64 + x86_64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release -p netpane --target aarch64-apple-darwin
+          cargo build --release -p netpane --target x86_64-apple-darwin
+          mkdir -p dist-release/macos
+          lipo -create \
+            target/aarch64-apple-darwin/release/netpane \
+            target/x86_64-apple-darwin/release/netpane \
+            -output dist-release/macos/netpane-macos-universal
+          chmod +x dist-release/macos/netpane-macos-universal
+          lipo -info dist-release/macos/netpane-macos-universal
+          ./dist-release/macos/netpane-macos-universal --version
+          ./dist-release/macos/netpane-macos-universal bench-soak --flows 100000 --json
+
+      - name: Build desktop frontend bundle (dist/)
+        shell: bash
+        run: pnpm --dir apps/desktop build
+
+      - name: Build Tauri v2 Universal macOS .app & .dmg
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir apps/desktop dlx @tauri-apps/cli@^2 build --target universal-apple-darwin --bundles app,dmg
+          target/universal-apple-darwin/release/bundle/macos/Netpane.app/Contents/MacOS/netpane-desktop --verify-embedded-assets
+
+      - name: Collect macOS Universal release artifacts & checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp target/universal-apple-darwin/release/bundle/dmg/*.dmg dist-release/macos/
+          tar -czf dist-release/macos/Netpane-macos-universal.app.tar.gz \
+            -C target/universal-apple-darwin/release/bundle/macos Netpane.app
+          (cd dist-release/macos && shasum -a 256 * > SHA256SUMS-macos.txt)
+          ls -lh dist-release/macos
+
+      - name: Upload macOS Universal release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: netpane-macos-universal
+          path: dist-release/macos/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package-windows, package-macos]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "Netpane ${TAG}" \
+              --generate-notes
+          fi

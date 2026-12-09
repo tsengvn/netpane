@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Netpane",
+  "mainBinaryName": "netpane-desktop",
+  "version": "1.0.0",
+  "identifier": "dev.netpane.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Netpane",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "additionalBrowserArgs": "--no-proxy-server"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob: netpanebody: http://netpanebody.localhost; media-src 'self' blob: netpanebody: http://netpanebody.localhost; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost netpanebody: http://netpanebody.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "DeveloperTool",
+    "shortDescription": "Cross-platform Rust HTTP/HTTPS debugging proxy with local MCP and request composer",
+    "longDescription": "Netpane is a 100% local, zero-telemetry HTTP/HTTPS/HTTP2/WebSocket/SSE debugging proxy powered by a pure-Rust engine, ring TLS 1.3 MITM, SoA 100k-flow columnar store, Postman-style Request Composer, sandboxed JS scripting, and Live-Attach Local MCP for AI agents.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}

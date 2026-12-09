@@ -1,0 +1,32 @@
+[package]
+name = "netpane-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "netpane_desktop_lib"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = { workspace = true }
+flow-store = { workspace = true }
+os-sys = { workspace = true }
+proxy-domain = { workspace = true }
+proxy-engine = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri = { version = "2", features = [] }
+tokio = { workspace = true }
+
+[dev-dependencies]
+flate2 = { workspace = true }
+
+[lints]
+workspace = true

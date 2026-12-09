@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Workspace CI Verification (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+
+      - name: Install desktop frontend dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+
+      - name: Run desktop frontend tests
+        run: pnpm --dir apps/desktop test -- --run
+
+      - name: Build desktop frontend bundle
+        run: pnpm --dir apps/desktop build
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Cargo workspace tests
+        run: cargo test --workspace
+
+      - name: Build release CLI and Desktop binaries
+        run: cargo build --release -p netpane -p netpane-desktop
+
+      - name: Verify embedded assets and 100k-flow soak benchmark (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./target/release/netpane-desktop.exe --verify-embedded-assets
+          ./target/release/netpane.exe bench-soak --flows 100000 --json
+
+      - name: Verify embedded assets and 100k-flow soak benchmark (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/release/netpane-desktop --verify-embedded-assets
+          ./target/release/netpane bench-soak --flows 100000 --json

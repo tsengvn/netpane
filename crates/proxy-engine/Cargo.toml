@@ -1,0 +1,41 @@
+[package]
+name = "proxy-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+arc-swap = { workspace = true }
+base64 = { workspace = true }
+boa_engine = { workspace = true }
+bytes = { workspace = true }
+flate2 = { workspace = true }
+flow-store = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+http-body = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+moka = { workspace = true }
+os-sys = { workspace = true }
+pin-project-lite = { workspace = true }
+proxy-domain = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+rustls-pki-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+webpki-roots = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+futures-core = "0.3"
