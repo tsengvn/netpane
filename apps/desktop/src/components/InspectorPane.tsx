@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CodegenTarget,
   EngineInfo,
@@ -6,7 +6,6 @@ import type {
   FlowRowSummary,
   FlowTiming,
   ProxyStatus,
-  RuleDraftPrefill,
   RulesSnapshot,
   StreamFramesResponse,
 } from "../types/netpane";
@@ -24,29 +23,22 @@ import {
   parseQueryParams,
   parseRequestCookies,
   parseResponseSetCookies,
-  stripQuery,
 } from "../utils/httpParsers";
 import { BodyViewer } from "./BodyViewers";
 import {
   ActivityIcon,
-  ArrowRightLeftIcon,
-  BanIcon,
   CheckIcon,
   ChevronDownIcon,
   CloseIcon,
   CodeIcon,
   CopyIcon,
-  FileCodeIcon,
-  GaugeIcon,
   GitCompareIcon,
   LockIcon,
-  OctagonPauseIcon,
   RepeatIcon,
   SendIcon,
   ShieldCheckIcon,
 } from "./Icons";
 import { StreamFramesViewer } from "./StreamFramesViewer";
-import { createProfileForPreset } from "../utils/throttlePresets";
 
 type InspectorViewMode = "split" | "request" | "response" | "messages" | "timing";
 type RequestSubTab = "headers" | "query" | "cookies" | "body";
@@ -64,8 +56,6 @@ export interface InspectorPaneProps {
   rulesSnapshot?: RulesSnapshot | null;
   onEnableSslForHost?: (host: string) => Promise<RulesSnapshot | null>;
   onBypassSslForHost?: (host: string) => Promise<RulesSnapshot | null>;
-  onCreateRuleFromFlow?: (draft: RuleDraftPrefill) => void;
-  onBlockHost?: (host: string) => Promise<RulesSnapshot | null>;
   onOpenInComposer?: (summary: FlowRowSummary, detail: FlowDetail | null) => void;
   onQuickRepeat?: (summary: FlowRowSummary, detail: FlowDetail | null) => Promise<void>;
   onSelectFlow?: (flowId: number) => void;
@@ -576,7 +566,7 @@ function findHeaderContentType(headers: [string, string][]): string | null {
   return null;
 }
 
-export function InspectorPane({
+export const InspectorPane = memo(function InspectorPane({
   summary,
   detail,
   loading,
@@ -587,8 +577,6 @@ export function InspectorPane({
   rulesSnapshot,
   onEnableSslForHost,
   onBypassSslForHost,
-  onCreateRuleFromFlow,
-  onBlockHost,
   onOpenInComposer,
   onQuickRepeat,
   onSelectFlow,
@@ -605,7 +593,6 @@ export function InspectorPane({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedUpstreamUrl, setCopiedUpstreamUrl] = useState(false);
   const [bypassingHost, setBypassingHost] = useState(false);
-  const [blockingHost, setBlockingHost] = useState(false);
   const [repeating, setRepeating] = useState(false);
   const [repeatError, setRepeatError] = useState<string | null>(null);
   const [loadedStreamFrameTotal, setLoadedStreamFrameTotal] = useState<number | null>(null);
@@ -669,22 +656,51 @@ export function InspectorPane({
     return () => window.removeEventListener("mousedown", handleOutside);
   }, [copyAsOpen]);
 
+  const activeSummaryId = activeSummary?.id ?? null;
+
   // Auto-select the Messages tab when selecting a WebSocket or SSE flow, and fall back to Split for normal HTTP flows
   useEffect(() => {
-    if (!activeSummary) {
+    if (activeSummaryId === null) {
       lastAutoSelectedStreamFlowRef.current = null;
       return;
     }
     if (isStreamFlow) {
-      if (lastAutoSelectedStreamFlowRef.current !== activeSummary.id) {
-        lastAutoSelectedStreamFlowRef.current = activeSummary.id;
+      if (lastAutoSelectedStreamFlowRef.current !== activeSummaryId) {
+        lastAutoSelectedStreamFlowRef.current = activeSummaryId;
         setViewMode("messages");
       }
     } else {
       lastAutoSelectedStreamFlowRef.current = null;
       setViewMode((prev) => (prev === "messages" ? "split" : prev));
     }
-  }, [activeSummary, isStreamFlow]);
+  }, [activeSummaryId, isStreamFlow]);
+
+  const activePath = activeSummary?.path ?? "";
+  const reqQueryCount = useMemo(() => (activePath ? parseQueryParams(activePath).length : 0), [activePath]);
+  const reqHeaders = matchedDetail?.request_headers ?? null;
+  const resHeaders = matchedDetail?.response_headers ?? null;
+  const reqCookieCount = useMemo(
+    () => (reqHeaders ? parseRequestCookies(reqHeaders).length : 0),
+    [reqHeaders],
+  );
+  const resCookieCount = useMemo(
+    () => (resHeaders ? parseResponseSetCookies(resHeaders).length : 0),
+    [resHeaders],
+  );
+  const targetHostForMemo = activeSummary ? activeSummary.sni || activeSummary.host : "";
+  const isDecryptedForMemo = activeSummary?.mitm_decrypted === true;
+  const alreadyBypassed = useMemo(
+    () =>
+      isDecryptedForMemo &&
+      Boolean(targetHostForMemo) &&
+      (rulesSnapshot?.rules ?? []).some(
+        (r) =>
+          r.enabled &&
+          r.action.kind === "ssl_exclude" &&
+          (r.match_spec.host_glob ?? "").toLowerCase() === targetHostForMemo.toLowerCase(),
+      ),
+    [isDecryptedForMemo, targetHostForMemo, rulesSnapshot],
+  );
 
   if (!activeSummary) {
     return (
@@ -726,27 +742,6 @@ export function InspectorPane({
   const isDecrypted = activeSummary.mitm_decrypted === true;
   const targetHost = activeSummary.sni || activeSummary.host;
 
-  const alreadyBypassed =
-    isDecrypted &&
-    Boolean(targetHost) &&
-    (rulesSnapshot?.rules ?? []).some(
-      (r) =>
-        r.enabled &&
-        r.action.kind === "ssl_exclude" &&
-        (r.match_spec.host_glob ?? "").toLowerCase() === targetHost.toLowerCase(),
-    );
-
-  const alreadyBlockedHost =
-    Boolean(activeSummary.host) &&
-    (rulesSnapshot?.rules ?? []).some(
-      (r) =>
-        r.enabled &&
-        r.action.kind === "block" &&
-        !r.match_spec.path_glob &&
-        !r.match_spec.method &&
-        (r.match_spec.host_glob ?? "").toLowerCase() === activeSummary.host.toLowerCase(),
-    );
-
   const matchedRuleHit = formatMatchedRuleAction(activeSummary.matched_rule_action);
   const effectiveUpstreamUrl = matchedDetail?.effective_upstream_url ?? null;
   const showRuleAppliedBanner = Boolean(matchedRuleHit || effectiveUpstreamUrl);
@@ -754,10 +749,6 @@ export function InspectorPane({
   const reqTrailers = matchedDetail?.request_trailers ?? [];
   const resTrailers = matchedDetail?.response_trailers ?? [];
   const grpcStatusEntry = resTrailers.find(([k]) => k.toLowerCase() === "grpc-status");
-
-  const reqQueryCount = parseQueryParams(activeSummary.path).length;
-  const reqCookieCount = matchedDetail ? parseRequestCookies(matchedDetail.request_headers).length : 0;
-  const resCookieCount = matchedDetail ? parseResponseSetCookies(matchedDetail.response_headers).length : 0;
 
   const reqContentType = matchedDetail ? findHeaderContentType(matchedDetail.request_headers) : null;
   const resContentType =
@@ -779,70 +770,6 @@ export function InspectorPane({
     } finally {
       setBypassingHost(false);
     }
-  };
-
-  const handleMapLocalFromFlow = () => {
-    if (!onCreateRuleFromFlow) return;
-    const cleanPath = stripQuery(activeSummary.path);
-    onCreateRuleFromFlow({
-      actionKind: "map_local",
-      name: `Map Local ${activeSummary.host}${cleanPath}`,
-      host_glob: activeSummary.host,
-      path_glob: cleanPath,
-      method: activeSummary.method === "CONNECT" ? null : activeSummary.method,
-    });
-  };
-
-  const handleMapRemoteFromFlow = () => {
-    if (!onCreateRuleFromFlow) return;
-    const cleanPath = stripQuery(activeSummary.path);
-    onCreateRuleFromFlow({
-      actionKind: "map_remote",
-      name: `Map Remote ${activeSummary.host}${cleanPath}`,
-      host_glob: activeSummary.host,
-      path_glob: `${cleanPath}*`,
-      method: activeSummary.method === "CONNECT" ? null : activeSummary.method,
-    });
-  };
-
-  const handleBreakpointFromFlow = () => {
-    if (!onCreateRuleFromFlow) return;
-    const cleanPath = stripQuery(activeSummary.path);
-    onCreateRuleFromFlow({
-      actionKind: "breakpoint",
-      name: `Breakpoint ${activeSummary.host}${cleanPath}`,
-      host_glob: activeSummary.host,
-      path_glob: cleanPath,
-      method: activeSummary.method === "CONNECT" ? null : activeSummary.method,
-      intercept_request: true,
-      intercept_response: true,
-    });
-  };
-
-  const handleThrottleFromFlow = () => {
-    if (!onCreateRuleFromFlow) return;
-    onCreateRuleFromFlow({
-      actionKind: "throttle",
-      name: `Throttle ${activeSummary.host}`,
-      host_glob: activeSummary.host,
-      path_glob: "",
-      method: null,
-      throttle_profile: createProfileForPreset("slow3g"),
-    });
-  };
-
-  const handleScriptFromFlow = () => {
-    if (!onCreateRuleFromFlow) return;
-    const cleanPath = stripQuery(activeSummary.path);
-    onCreateRuleFromFlow({
-      actionKind: "script",
-      name: `Script ${activeSummary.host}${cleanPath}`,
-      host_glob: activeSummary.host,
-      path_glob: cleanPath,
-      method: activeSummary.method === "CONNECT" ? null : activeSummary.method,
-      intercept_request: true,
-      intercept_response: true,
-    });
   };
 
   const handleCopyAsSelect = async (target: CodegenTarget) => {
@@ -878,16 +805,6 @@ export function InspectorPane({
       setRepeatError(err instanceof Error ? err.message : "Quick repeat failed.");
     } finally {
       setRepeating(false);
-    }
-  };
-
-  const handleBlockHost = async () => {
-    if (!onBlockHost || !activeSummary.host) return;
-    setBlockingHost(true);
-    try {
-      await onBlockHost(activeSummary.host);
-    } finally {
-      setBlockingHost(false);
     }
   };
 
@@ -1106,88 +1023,6 @@ export function InspectorPane({
             </>
           )}
         </div>
-
-        {(onCreateRuleFromFlow || onBlockHost) && (
-          <div className="inspector-quick-actions" aria-label="Quick rule actions">
-            {onCreateRuleFromFlow && (
-              <>
-                <button
-                  type="button"
-                  className="btn-xs btn-xs-purple"
-                  onClick={handleMapLocalFromFlow}
-                  data-testid="inspector-map-local-btn"
-                  title={`Create Map Local rule for ${activeSummary.host}${stripQuery(activeSummary.path)}`}
-                >
-                  <FileCodeIcon size={11} />
-                  <span>Map Local…</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-xs btn-xs-cyan"
-                  onClick={handleMapRemoteFromFlow}
-                  data-testid="inspector-map-remote-btn"
-                  title={`Create Map Remote rule for ${activeSummary.host}${stripQuery(activeSummary.path)}*`}
-                >
-                  <ArrowRightLeftIcon size={11} />
-                  <span>Map Remote…</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-xs btn-xs-amber"
-                  onClick={handleBreakpointFromFlow}
-                  data-testid="inspector-add-breakpoint-btn"
-                  title={`Create Breakpoint rule (Req + Res) for ${activeSummary.host}${stripQuery(activeSummary.path)}`}
-                >
-                  <OctagonPauseIcon size={11} />
-                  <span>Breakpoint…</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-xs btn-xs-amber"
-                  onClick={handleThrottleFromFlow}
-                  data-testid="inspector-throttle-btn"
-                  title={`Create per-domain Throttle rule for ${activeSummary.host}`}
-                >
-                  <GaugeIcon size={11} />
-                  <span>Throttle…</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-xs btn-xs-emerald"
-                  onClick={handleScriptFromFlow}
-                  data-testid="inspector-script-btn"
-                  title={`Create QuickJS Script rule for ${activeSummary.host}${stripQuery(activeSummary.path)}`}
-                >
-                  <CodeIcon size={11} />
-                  <span>Script…</span>
-                </button>
-              </>
-            )}
-            {onBlockHost && activeSummary.host && (
-              alreadyBlockedHost ? (
-                <span
-                  className="rule-action-pill rule-action-block"
-                  data-testid="inspector-host-blocked-badge"
-                >
-                  <CheckIcon size={10} />
-                  <span>Host Blocked</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-xs btn-xs-red"
-                  disabled={blockingHost}
-                  onClick={() => void handleBlockHost()}
-                  data-testid="inspector-block-host-btn"
-                  title={`Create Block (403) rule for ${activeSummary.host}`}
-                >
-                  <BanIcon size={11} />
-                  <span>{blockingHost ? "Blocking…" : "Block Host"}</span>
-                </button>
-              )
-            )}
-          </div>
-        )}
       </div>
 
       {showRuleAppliedBanner && (
@@ -1611,4 +1446,4 @@ export function InspectorPane({
       )}
     </section>
   );
-}
+});

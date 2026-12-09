@@ -39,6 +39,8 @@ impl WatchdogHandle {
     }
 }
 
+const SYSTEM_PROXY_STATUS_CACHE_TTL: Duration = Duration::from_secs(10);
+
 /// Manages crash-safe OS System Proxy toggling and the detached `netpane watchdog` child process.
 #[derive(Debug)]
 pub struct SystemProxyManager {
@@ -47,6 +49,8 @@ pub struct SystemProxyManager {
     listen_port: u16,
     listen_endpoint: String,
     watchdog: Mutex<Option<WatchdogHandle>>,
+    cached_status: Mutex<Option<(SystemProxyStatus, Instant)>>,
+    toggle_lock: Mutex<()>,
 }
 
 impl SystemProxyManager {
@@ -63,6 +67,8 @@ impl SystemProxyManager {
             listen_port,
             listen_endpoint,
             watchdog: Mutex::new(None),
+            cached_status: Mutex::new(None),
+            toggle_lock: Mutex::new(()),
         }
     }
 
@@ -85,16 +91,46 @@ impl SystemProxyManager {
 
     pub fn status(&self) -> Result<SystemProxyStatus, String> {
         let watchdog_active = self.is_watchdog_active();
-        os_sys::inspect_system_proxy_status(
+        let is_mock_mode = std::env::var_os(os_sys::ENV_OS_PROXY_MOCK_FILE)
+            .is_some_and(|v| !v.is_empty());
+
+        if !is_mock_mode {
+            let guard = self
+                .cached_status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some((cached, fetched_at)) = guard.as_ref()
+                && fetched_at.elapsed() < SYSTEM_PROXY_STATUS_CACHE_TTL
+            {
+                let mut status = cached.clone();
+                status.watchdog_active = watchdog_active;
+                return Ok(status);
+            }
+        }
+
+        let fresh = os_sys::inspect_system_proxy_status(
             &self.runtime_dir,
             &self.listen_endpoint,
             watchdog_active,
             None,
         )
-        .map_err(|err| err.to_string())
+        .map_err(|err| err.to_string())?;
+
+        if !is_mock_mode {
+            let mut guard = self
+                .cached_status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *guard = Some((fresh.clone(), Instant::now()));
+        }
+        Ok(fresh)
     }
 
     pub fn enable(&self) -> Result<SystemProxyStatus, String> {
+        let _toggle_guard = self
+            .toggle_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut status = os_sys::enable_system_proxy(
             &self.runtime_dir,
             &self.listen_host,
@@ -105,15 +141,33 @@ impl SystemProxyManager {
 
         let watchdog_active = self.ensure_watchdog_running();
         status.watchdog_active = watchdog_active;
+        {
+            let mut guard = self
+                .cached_status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *guard = Some((status.clone(), Instant::now()));
+        }
         Ok(status)
     }
 
     pub fn disable(&self) -> Result<SystemProxyStatus, String> {
+        let _toggle_guard = self
+            .toggle_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         // Restore OS proxy & delete journal FIRST so dropping watchdog stdin causes a clean no-op exit.
         let status = os_sys::disable_system_proxy(&self.runtime_dir, &self.listen_endpoint, None)
             .map_err(|err| err.to_string())?;
 
         self.stop_watchdog();
+        {
+            let mut guard = self
+                .cached_status
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *guard = Some((status.clone(), Instant::now()));
+        }
         Ok(status)
     }
 

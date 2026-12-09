@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { memo, type RefObject } from "react";
 import type { ContentCategory, StatusGroup } from "../types/netpane";
 import {
   AlertTriangleIcon,
@@ -65,7 +65,7 @@ export interface FilterBarProps {
   onResetFilters: () => void;
 }
 
-export function FilterBar({
+export const FilterBar = memo(function FilterBar({
   searchQuery,
   useRegex,
   searchHeaders,
@@ -286,4 +286,4 @@ export function FilterBar({
       </div>
     </section>
   );
-}
+});

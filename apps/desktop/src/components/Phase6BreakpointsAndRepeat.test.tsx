@@ -204,18 +204,18 @@ describe("Phase 6 Live Breakpoints, Rules Breakpoints Tab & 1-Click Quick Repeat
     });
     expect(screen.getByText("BP Req+Res")).toBeTruthy();
 
-    // Close drawer, select flow #301, click 1-click "Breakpoint…" button in InspectorPane
+    // Close drawer, right-click flow #301, click "Breakpoint…" in flow row context menu
     fireEvent.click(screen.getByLabelText("Close rules manager drawer"));
 
     await waitFor(() => {
       expect(document.querySelector('[data-flow-id="301"]')).not.toBeNull();
     });
-    fireEvent.click(document.querySelector('[data-flow-id="301"]')!);
+    fireEvent.contextMenu(document.querySelector('[data-flow-id="301"]')!);
 
     await waitFor(() => {
-      expect(screen.getByTestId("inspector-add-breakpoint-btn")).toBeTruthy();
+      expect(screen.getByTestId("flow-ctx-breakpoint")).toBeTruthy();
     });
-    fireEvent.click(screen.getByTestId("inspector-add-breakpoint-btn"));
+    fireEvent.click(screen.getByTestId("flow-ctx-breakpoint"));
 
     // Verify drawer opened on Breakpoints tab pre-populated with host, stripped path, method & both checkboxes checked
     await waitFor(() => {

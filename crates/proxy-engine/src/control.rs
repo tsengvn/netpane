@@ -697,7 +697,8 @@ async fn handle_control_request(
 
             match result {
                 Ok(Ok(_)) => {
-                    state.ca.refresh_trust_status();
+                    let ca = Arc::clone(&state.ca);
+                    let _ = tokio::task::spawn_blocking(move || ca.refresh_trust_status()).await;
                     let status = state.cert_status();
                     json_response(StatusCode::OK, &status)
                 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { memo } from "react";
 import type { ProxyStatus, SystemProxyStatus, ThrottleProfile } from "../types/netpane";
 import { formatBytes } from "../utils/format";
 import {
@@ -8,10 +8,7 @@ import {
 } from "../utils/throttlePresets";
 import {
   AlertTriangleIcon,
-  ArchiveIcon,
   ArrowDownToLineIcon,
-  ChevronDownIcon,
-  DownloadIcon,
   GaugeIcon,
   PanelBottomIcon,
   PanelLeftIcon,
@@ -21,7 +18,6 @@ import {
   RecordDotIcon,
   ShieldCheckIcon,
   TrashIcon,
-  UploadIcon,
 } from "./Icons";
 
 export type InspectorDock = "right" | "bottom";
@@ -47,13 +43,9 @@ export interface ToolbarProps {
   onToggleDock: () => void;
   onToggleSystemProxy: () => void;
   onOpenThrottleModal?: () => void;
-  onExportHar?: () => Promise<void>;
-  onImportHarFile?: (file: File) => Promise<void>;
-  onExportSession?: () => Promise<void>;
-  onImportSessionFile?: (file: File) => Promise<void>;
 }
 
-export function Toolbar({
+export const Toolbar = memo(function Toolbar({
   proxyStatus,
   connected,
   ipcMode,
@@ -74,46 +66,7 @@ export function Toolbar({
   onToggleDock,
   onToggleSystemProxy,
   onOpenThrottleModal,
-  onExportHar,
-  onImportHarFile,
-  onExportSession,
-  onImportSessionFile,
 }: ToolbarProps) {
-  const [harMenuOpen, setHarMenuOpen] = useState(false);
-  const harMenuRef = useRef<HTMLDivElement | null>(null);
-  const harFileInputRef = useRef<HTMLInputElement | null>(null);
-  const sessionFileInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (!harMenuOpen) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (harMenuRef.current && e.target instanceof Node && !harMenuRef.current.contains(e.target)) {
-        setHarMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", handleOutside);
-    return () => window.removeEventListener("mousedown", handleOutside);
-  }, [harMenuOpen]);
-
-  const handleHarFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (file && onImportHarFile) {
-      void onImportHarFile(file);
-    }
-  };
-
-  const handleSessionFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (file && onImportSessionFile) {
-      void onImportSessionFile(file);
-    }
-  };
-
-  const hasHarSessionActions = Boolean(
-    onExportHar || onImportHarFile || onExportSession || onImportSessionFile,
-  );
   const isPaused = proxyStatus.capture_paused;
   const statusDotClass = !connected
     ? "status-dot status-dot-offline"
@@ -281,115 +234,6 @@ export function Toolbar({
           </button>
         )}
 
-        {hasHarSessionActions && (
-          <div className="dropdown-anchor" ref={harMenuRef}>
-            <button
-              type="button"
-              className={`btn ${harMenuOpen ? "btn-active" : ""}`}
-              onClick={() => setHarMenuOpen((prev) => !prev)}
-              aria-haspopup="menu"
-              aria-expanded={harMenuOpen}
-              aria-label="HAR / Session"
-              data-testid="toolbar-har-session-btn"
-              title="Export/Import HAR 1.2 captures and save/open .netpane session archives"
-            >
-              <ArchiveIcon size={13} />
-              <span className="toolbar-har-label">HAR / Session</span>
-              <ChevronDownIcon size={11} />
-            </button>
-
-            <input
-              ref={harFileInputRef}
-              type="file"
-              accept=".har,.json,application/json"
-              className="sr-only-file-input"
-              onChange={handleHarFileChange}
-              data-testid="har-file-input"
-              aria-label="Import HAR 1.2 file"
-            />
-            <input
-              ref={sessionFileInputRef}
-              type="file"
-              accept=".netpane"
-              className="sr-only-file-input"
-              onChange={handleSessionFileChange}
-              data-testid="session-file-input"
-              aria-label="Open Netpane session file"
-            />
-
-            {harMenuOpen && (
-              <div
-                className="dropdown-menu toolbar-dropdown-menu"
-                role="menu"
-                aria-label="HAR and Session actions"
-                data-testid="toolbar-har-session-menu"
-              >
-                {onExportHar && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="dropdown-menu-item"
-                    onClick={() => {
-                      setHarMenuOpen(false);
-                      void onExportHar();
-                    }}
-                    data-testid="menu-export-har-btn"
-                  >
-                    <DownloadIcon size={13} />
-                    <span>Export HAR 1.2 (.har)</span>
-                  </button>
-                )}
-                {onImportHarFile && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="dropdown-menu-item"
-                    onClick={() => {
-                      setHarMenuOpen(false);
-                      harFileInputRef.current?.click();
-                    }}
-                    data-testid="menu-import-har-btn"
-                  >
-                    <UploadIcon size={13} />
-                    <span>Import HAR 1.2…</span>
-                  </button>
-                )}
-                <div className="dropdown-menu-divider" role="separator" />
-                {onExportSession && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="dropdown-menu-item"
-                    onClick={() => {
-                      setHarMenuOpen(false);
-                      void onExportSession();
-                    }}
-                    data-testid="menu-export-session-btn"
-                  >
-                    <ArchiveIcon size={13} />
-                    <span>Save Project (.netpane)</span>
-                  </button>
-                )}
-                {onImportSessionFile && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="dropdown-menu-item"
-                    onClick={() => {
-                      setHarMenuOpen(false);
-                      sessionFileInputRef.current?.click();
-                    }}
-                    data-testid="menu-import-session-btn"
-                  >
-                    <UploadIcon size={13} />
-                    <span>Open Project (.netpane)…</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
         <button
           type="button"
           className={`btn btn-icon-label toolbar-tail-btn ${autoScroll ? "btn-active" : ""}`}
@@ -446,4 +290,4 @@ export function Toolbar({
       </div>
     </header>
   );
-}
+});

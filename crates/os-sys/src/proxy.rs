@@ -140,6 +140,21 @@ impl ProxyBackend {
         }
     }
 
+    /// Fast read-only OS proxy state lookup for status inspection without enumerating every
+    /// per-service network interface (on macOS uses a single `scutil --proxy` call instead of
+    /// `1 + 3*N` serial `networksetup` subprocesses).
+    pub fn read_status_state(&self) -> Result<OsProxyState, OsSysError> {
+        match self {
+            Self::MockFile(path) => read_mock_proxy_state(path),
+            #[cfg(windows)]
+            Self::WindowsWinInet => crate::windows::read_wininet_proxy_state(),
+            #[cfg(target_os = "macos")]
+            Self::MacOsNetworkSetup => crate::macos::read_macos_proxy_status_fast(),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            Self::Unsupported => Err(OsSysError::Unsupported("system proxy read")),
+        }
+    }
+
     pub fn apply_netpane_proxy(&self, host: &str, port: u16) -> Result<(), OsSysError> {
         if host.is_empty() || port == 0 {
             return Err(OsSysError::InvalidEndpoint(format!("{host}:{port}")));
@@ -425,7 +440,7 @@ pub fn disable_system_proxy(
     let detail = if restore_from_journal(&journal_path, mock_state_file)? {
         "System proxy disabled and previous OS proxy settings restored from journal".to_string()
     } else {
-        let (current, _) = backend.read_snapshot()?;
+        let current = backend.read_status_state()?;
         if current.enabled {
             backend.disable_direct()?;
             "System proxy disabled directly (no rollback journal present)".to_string()
@@ -456,7 +471,7 @@ pub fn inspect_system_proxy_status(
     let journal_path = journal_path_for(runtime_dir);
     let journal = read_journal(&journal_path).ok().flatten();
 
-    let (current, _) = backend.read_snapshot()?;
+    let current = backend.read_status_state()?;
     let listen_port = UpstreamProxyConfig::parse(listen_endpoint)
         .ok()
         .map(|u| u.port);
@@ -640,6 +655,98 @@ pub fn parse_macos_bypass_output(stdout: &str) -> Vec<String> {
         .filter(|line| !line.is_empty() && !line.starts_with("There aren't any bypass domains"))
         .map(ToString::to_string)
         .collect()
+}
+
+/// Parse `scutil --proxy` stdout on macOS into `OsProxyState` in O(1) without calling `networksetup`.
+#[must_use]
+pub fn parse_macos_scutil_proxy_output(stdout: &str) -> OsProxyState {
+    let mut http_enable = false;
+    let mut http_proxy: Option<String> = None;
+    let mut http_port: Option<u16> = None;
+
+    let mut https_enable = false;
+    let mut https_proxy: Option<String> = None;
+    let mut https_port: Option<u16> = None;
+
+    let mut pac_enable = false;
+    let mut pac_url: Option<String> = None;
+
+    let mut exceptions: Vec<String> = Vec::new();
+    let mut in_exceptions = false;
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if in_exceptions {
+            if line == "}" {
+                in_exceptions = false;
+                continue;
+            }
+            if let Some((_, val)) = line.split_once(':') {
+                let item = val.trim();
+                if !item.is_empty() {
+                    exceptions.push(item.to_string());
+                }
+            }
+            continue;
+        }
+
+        if line.starts_with("ExceptionsList") && line.contains('{') {
+            in_exceptions = true;
+            continue;
+        }
+
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let k = key.trim();
+        let v = val.trim();
+        match k {
+            "HTTPEnable" => http_enable = v == "1",
+            "HTTPProxy" if !v.is_empty() => http_proxy = Some(v.to_string()),
+            "HTTPPort" => http_port = v.parse::<u16>().ok().filter(|&p| p > 0),
+            "HTTPSEnable" => https_enable = v == "1",
+            "HTTPSProxy" if !v.is_empty() => https_proxy = Some(v.to_string()),
+            "HTTPSPort" => https_port = v.parse::<u16>().ok().filter(|&p| p > 0),
+            "ProxyAutoConfigEnable" => pac_enable = v == "1",
+            "ProxyAutoConfigURLString" if !v.is_empty() => pac_url = Some(v.to_string()),
+            _ => {}
+        }
+    }
+
+    let bypass = (!exceptions.is_empty()).then(|| exceptions.join(";"));
+    let auto_config_url = if pac_enable { pac_url } else { None };
+
+    if http_enable
+        && let (Some(srv), Some(port)) = (&http_proxy, http_port)
+    {
+        return OsProxyState {
+            enabled: true,
+            server: Some(format_host_port(srv, port)),
+            bypass,
+            auto_config_url,
+        };
+    }
+
+    if https_enable
+        && let (Some(srv), Some(port)) = (&https_proxy, https_port)
+    {
+        return OsProxyState {
+            enabled: true,
+            server: Some(format_host_port(srv, port)),
+            bypass,
+            auto_config_url,
+        };
+    }
+
+    OsProxyState {
+        enabled: false,
+        server: None,
+        bypass,
+        auto_config_url,
+    }
 }
 
 fn sanitize_macos_self_snapshots(
@@ -896,6 +1003,37 @@ mod tests {
 
         let bypass_some = parse_macos_bypass_output("*.local\n169.254/16\nlocalhost\n");
         assert_eq!(bypass_some, vec!["*.local", "169.254/16", "localhost"]);
+    }
+
+    #[test]
+    fn parses_macos_scutil_proxy_output() {
+        let enabled_out = r#"<dictionary> {
+  ExceptionsList : <array> {
+    0 : localhost
+    1 : 127.0.0.1
+    2 : *.local
+  }
+  HTTPEnable : 1
+  HTTPPort : 9090
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 1
+  HTTPSPort : 9090
+  HTTPSProxy : 127.0.0.1
+}
+"#;
+        let state = parse_macos_scutil_proxy_output(enabled_out);
+        assert!(state.enabled);
+        assert_eq!(state.server.as_deref(), Some("127.0.0.1:9090"));
+        assert_eq!(state.bypass.as_deref(), Some("localhost;127.0.0.1;*.local"));
+
+        let disabled_out = r#"<dictionary> {
+  HTTPEnable : 0
+  HTTPSEnable : 0
+}
+"#;
+        let off = parse_macos_scutil_proxy_output(disabled_out);
+        assert!(!off.enabled);
+        assert!(off.server.is_none());
     }
 
     #[test]

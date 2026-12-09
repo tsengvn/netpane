@@ -79,17 +79,13 @@ function escapeRegExpChars(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function matchesHostGlob(host: string, glob: string): boolean {
+function compileHostGlobMatcher(glob: string): (host: string) => boolean {
   const normalizedGlob = glob.trim().toLowerCase();
   if (!normalizedGlob) {
-    return true;
-  }
-  const normalizedHost = host.trim().toLowerCase();
-  if (!normalizedHost) {
-    return false;
+    return () => true;
   }
   if (!normalizedGlob.includes("*") && !normalizedGlob.includes("?")) {
-    return normalizedHost === normalizedGlob;
+    return (host: string) => host.trim().toLowerCase() === normalizedGlob;
   }
   const pattern = normalizedGlob
     .split(/(\*|\?)/)
@@ -99,7 +95,15 @@ export function matchesHostGlob(host: string, glob: string): boolean {
       return escapeRegExpChars(part);
     })
     .join("");
-  return new RegExp(`^${pattern}$`, "i").test(normalizedHost);
+  const re = new RegExp(`^${pattern}$`, "i");
+  return (host: string) => {
+    const normalizedHost = host.trim();
+    return normalizedHost.length > 0 && re.test(normalizedHost);
+  };
+}
+
+export function matchesHostGlob(host: string, glob: string): boolean {
+  return compileHostGlobMatcher(glob)(host);
 }
 
 export interface CompiledSearchPredicate {
@@ -236,6 +240,128 @@ export function matchesStructuredFilters(
   return true;
 }
 
+export interface CompiledStructuredFilter {
+  methodsSet: Set<string> | null;
+  statusGroupsSet: Set<StatusGroup> | null;
+  contentCategoriesSet: Set<ContentCategory> | null;
+  hostGlobMatcher: ((host: string) => boolean) | null;
+  clientIp: string | null;
+  pinnedOnly: boolean;
+  lowerPinnedSet: Set<string> | null;
+  mitmOnly: boolean;
+  hasAny: boolean;
+}
+
+export function compileStructuredFilter(
+  query: FlowFilterQuery,
+  pinnedDomains: ReadonlySet<string>,
+): CompiledStructuredFilter {
+  const methodsSet =
+    query.methods && query.methods.length > 0
+      ? new Set(query.methods.map((m) => m.toUpperCase()))
+      : null;
+  const statusGroupsSet =
+    query.status_groups && query.status_groups.length > 0
+      ? new Set(query.status_groups)
+      : null;
+  const contentCategoriesSet =
+    query.content_categories && query.content_categories.length > 0
+      ? new Set(query.content_categories)
+      : null;
+  const trimmedHostGlob = query.host_glob?.trim() ?? "";
+  const hostGlobMatcher = trimmedHostGlob ? compileHostGlobMatcher(trimmedHostGlob) : null;
+  const trimmedClientIp = query.client_ip?.trim() ?? "";
+  const clientIp = trimmedClientIp || null;
+  const pinnedOnly = Boolean(query.pinned_only);
+  let lowerPinnedSet: Set<string> | null = null;
+  if (pinnedOnly) {
+    lowerPinnedSet = new Set<string>();
+    for (const pinned of pinnedDomains) {
+      const lower = pinned.trim().toLowerCase();
+      if (lower) lowerPinnedSet.add(lower);
+    }
+  }
+  const mitmOnly = Boolean(query.mitm_only);
+  const hasAny = Boolean(
+    methodsSet ||
+      statusGroupsSet ||
+      contentCategoriesSet ||
+      hostGlobMatcher ||
+      clientIp ||
+      pinnedOnly ||
+      mitmOnly,
+  );
+  return {
+    methodsSet,
+    statusGroupsSet,
+    contentCategoriesSet,
+    hostGlobMatcher,
+    clientIp,
+    pinnedOnly,
+    lowerPinnedSet,
+    mitmOnly,
+    hasAny,
+  };
+}
+
+export function matchesCompiledStructuredFilter(
+  flow: FlowRowSummary,
+  compiled: CompiledStructuredFilter,
+): boolean {
+  if (compiled.methodsSet && !compiled.methodsSet.has(flow.method.toUpperCase())) {
+    return false;
+  }
+
+  if (compiled.statusGroupsSet) {
+    const group = classifyStatusGroup(flow.status_code);
+    if (!group || !compiled.statusGroupsSet.has(group)) {
+      return false;
+    }
+  }
+
+  if (compiled.contentCategoriesSet) {
+    const category = classifyContentCategory(flow);
+    if (!compiled.contentCategoriesSet.has(category)) {
+      return false;
+    }
+  }
+
+  if (compiled.hostGlobMatcher) {
+    const domainHost = getFlowDomainHost(flow);
+    const matchedHost =
+      compiled.hostGlobMatcher(domainHost) ||
+      compiled.hostGlobMatcher(flow.host) ||
+      (flow.sni ? compiled.hostGlobMatcher(flow.sni) : false);
+    if (!matchedHost) {
+      return false;
+    }
+  }
+
+  if (compiled.clientIp) {
+    if (extractClientIp(flow.client_addr) !== compiled.clientIp) {
+      return false;
+    }
+  }
+
+  if (compiled.pinnedOnly) {
+    const set = compiled.lowerPinnedSet;
+    if (!set || set.size === 0) {
+      return false;
+    }
+    const hostLower = flow.host.trim().toLowerCase();
+    const sniLower = flow.sni ? flow.sni.trim().toLowerCase() : "";
+    if (!set.has(hostLower) && !(sniLower && set.has(sniLower))) {
+      return false;
+    }
+  }
+
+  if (compiled.mitmOnly && flow.mitm_decrypted !== true) {
+    return false;
+  }
+
+  return true;
+}
+
 export function filterFlowsByQueryClientSide(
   flows: readonly FlowRowSummary[],
   query: FlowFilterQuery,
@@ -247,16 +373,9 @@ export function filterFlowsByQueryClientSide(
     return { flows: [], error: compiled.error };
   }
 
-  const hasStructured =
-    Boolean(query.methods?.length) ||
-    Boolean(query.status_groups?.length) ||
-    Boolean(query.content_categories?.length) ||
-    Boolean(query.host_glob && query.host_glob.trim()) ||
-    Boolean(query.client_ip && query.client_ip.trim()) ||
-    Boolean(query.pinned_only) ||
-    Boolean(query.mitm_only);
+  const structured = compileStructuredFilter(query, pinnedDomains);
 
-  if (!hasSearch && !hasStructured) {
+  if (!hasSearch && !structured.hasAny) {
     const limit = query.limit ?? null;
     if (limit !== null && limit > 0 && flows.length > limit) {
       return { flows: flows.slice(0, limit), error: null };
@@ -267,7 +386,7 @@ export function filterFlowsByQueryClientSide(
   const out: FlowRowSummary[] = [];
   for (let i = 0; i < flows.length; i += 1) {
     const flow = flows[i];
-    if (!matchesStructuredFilters(flow, query, pinnedDomains)) {
+    if (structured.hasAny && !matchesCompiledStructuredFilter(flow, structured)) {
       continue;
     }
     if (hasSearch && !matchesSummaryText(flow, compiled.test)) {

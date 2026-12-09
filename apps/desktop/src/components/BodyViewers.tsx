@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { getFlowBodyUrl } from "../api/netpaneClient";
 import type { BodySliceInfo, FlowBodyPart } from "../types/netpane";
 import {
@@ -54,6 +54,7 @@ function jsonNodeMatchesFilter(
   keyLabel: string | null,
   value: unknown,
   normalizedFilter: string,
+  cache?: WeakMap<object, boolean>,
 ): boolean {
   if (!normalizedFilter) return true;
   if (keyLabel !== null && keyLabel.toLowerCase().includes(normalizedFilter)) {
@@ -62,14 +63,21 @@ function jsonNodeMatchesFilter(
   if (!isJsonContainer(value)) {
     return formatJsonPrimitiveForSearch(value).toLowerCase().includes(normalizedFilter);
   }
+  if (cache && cache.has(value)) {
+    return cache.get(value) === true;
+  }
+  let matched: boolean;
   if (Array.isArray(value)) {
-    return value.some((item, idx) =>
-      jsonNodeMatchesFilter(String(idx), item, normalizedFilter),
+    matched = value.some((item, idx) =>
+      jsonNodeMatchesFilter(String(idx), item, normalizedFilter, cache),
+    );
+  } else {
+    matched = Object.entries(value).some(([k, v]) =>
+      jsonNodeMatchesFilter(k, v, normalizedFilter, cache),
     );
   }
-  return Object.entries(value).some(([k, v]) =>
-    jsonNodeMatchesFilter(k, v, normalizedFilter),
-  );
+  cache?.set(value, matched);
+  return matched;
 }
 
 interface JsonTreeNodeProps {
@@ -78,18 +86,20 @@ interface JsonTreeNodeProps {
   path: string;
   depth: number;
   normalizedFilter: string;
+  filterMatchCache: WeakMap<object, boolean> | null;
   bulkExpandMode: "expanded" | "collapsed";
   bulkExpandVersion: number;
   copiedKey: string | null;
   onCopyItem: (copyId: string, text: string) => void;
 }
 
-function JsonTreeNode({
+const JsonTreeNode = memo(function JsonTreeNode({
   keyName,
   value,
   path,
   depth,
   normalizedFilter,
+  filterMatchCache,
   bulkExpandMode,
   bulkExpandVersion,
   copiedKey,
@@ -125,9 +135,14 @@ function JsonTreeNode({
       return entries;
     }
     return entries.filter(([childKey, childVal]) =>
-      jsonNodeMatchesFilter(String(childKey), childVal, normalizedFilter),
+      jsonNodeMatchesFilter(
+        String(childKey),
+        childVal,
+        normalizedFilter,
+        filterMatchCache ?? undefined,
+      ),
     );
-  }, [entries, normalizedFilter, keyName]);
+  }, [entries, normalizedFilter, keyName, filterMatchCache]);
 
   const isExpanded = normalizedFilter ? true : localExpanded;
   const countBadge = isArray ? `[${entries.length}]` : `{${entries.length}}`;
@@ -248,6 +263,7 @@ function JsonTreeNode({
                 path={childPath}
                 depth={depth + 1}
                 normalizedFilter={normalizedFilter}
+                filterMatchCache={filterMatchCache}
                 bulkExpandMode={bulkExpandMode}
                 bulkExpandVersion={bulkExpandVersion}
                 copiedKey={copiedKey}
@@ -276,7 +292,7 @@ function JsonTreeNode({
       )}
     </div>
   );
-}
+});
 
 export interface JsonTreeViewProps {
   data: unknown;
@@ -285,23 +301,31 @@ export interface JsonTreeViewProps {
 
 export function JsonTreeView({ data, onCopy = defaultCopyText }: JsonTreeViewProps) {
   const [filter, setFilter] = useState("");
+  const deferredFilter = useDeferredValue(filter);
   const [bulkExpandMode, setBulkExpandMode] = useState<"expanded" | "collapsed">("expanded");
   const [bulkExpandVersion, setBulkExpandVersion] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  const normalizedFilter = filter.trim().toLowerCase();
-  const rootMatches = useMemo(
-    () => jsonNodeMatchesFilter(null, data, normalizedFilter),
+  const normalizedFilter = deferredFilter.trim().toLowerCase();
+  const filterMatchCache = useMemo(
+    () => (normalizedFilter ? new WeakMap<object, boolean>() : null),
     [data, normalizedFilter],
   );
+  const rootMatches = useMemo(
+    () => jsonNodeMatchesFilter(null, data, normalizedFilter, filterMatchCache ?? undefined),
+    [data, normalizedFilter, filterMatchCache],
+  );
 
-  const handleCopyItem = (copyId: string, text: string) => {
-    onCopy(text);
-    setCopiedKey(copyId);
-    window.setTimeout(() => {
-      setCopiedKey((prev) => (prev === copyId ? null : prev));
-    }, 1200);
-  };
+  const handleCopyItem = useCallback(
+    (copyId: string, text: string) => {
+      onCopy(text);
+      setCopiedKey(copyId);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === copyId ? null : prev));
+      }, 1200);
+    },
+    [onCopy],
+  );
 
   return (
     <div className="json-tree-wrapper" data-testid="json-tree-view">
@@ -367,6 +391,7 @@ export function JsonTreeView({ data, onCopy = defaultCopyText }: JsonTreeViewPro
             path="$"
             depth={0}
             normalizedFilter={normalizedFilter}
+            filterMatchCache={filterMatchCache}
             bulkExpandMode={bulkExpandMode}
             bulkExpandVersion={bulkExpandVersion}
             copiedKey={copiedKey}
@@ -570,6 +595,8 @@ export interface HexBodyViewProps {
   onCopy?: (text: string) => void;
 }
 
+const HEX_ROWS_PAGE_SIZE = 256;
+
 export function HexBodyView({
   hexPreview,
   previewUtf8,
@@ -577,6 +604,7 @@ export function HexBodyView({
   onCopy = defaultCopyText,
 }: HexBodyViewProps) {
   const [copied, setCopied] = useState(false);
+  const [visibleRowLimit, setVisibleRowLimit] = useState(HEX_ROWS_PAGE_SIZE);
 
   const bytes = useMemo(() => {
     if (hexPreview && hexPreview.trim().length > 0) {
@@ -588,6 +616,10 @@ export function HexBodyView({
     return new Uint8Array(0);
   }, [hexPreview, previewUtf8]);
 
+  useEffect(() => {
+    setVisibleRowLimit(HEX_ROWS_PAGE_SIZE);
+  }, [bytes]);
+
   const rows = useMemo(() => buildHexDumpRows(bytes), [bytes]);
 
   if (rows.length === 0) {
@@ -597,6 +629,9 @@ export function HexBodyView({
       </div>
     );
   }
+
+  const visibleRows = rows.length > visibleRowLimit ? rows.slice(0, visibleRowLimit) : rows;
+  const remainingRows = Math.max(0, rows.length - visibleRows.length);
 
   const handleCopyDump = () => {
     onCopy(rows.map((r) => r.formattedLine).join("\n"));
@@ -621,7 +656,7 @@ export function HexBodyView({
       </div>
 
       <div className="hex-table mono" role="region" aria-label="Hexadecimal payload dump">
-        {rows.map((row, idx) => (
+        {visibleRows.map((row, idx) => (
           <div
             key={row.offset}
             className="hex-row"
@@ -636,6 +671,17 @@ export function HexBodyView({
             <span className="hex-ascii">|{row.ascii}|</span>
           </div>
         ))}
+        {remainingRows > 0 && (
+          <div className="hex-load-more">
+            <button
+              type="button"
+              className="btn-xs"
+              onClick={() => setVisibleRowLimit((prev) => prev + HEX_ROWS_PAGE_SIZE)}
+            >
+              Show {Math.min(remainingRows, HEX_ROWS_PAGE_SIZE)} more rows ({remainingRows.toLocaleString()} remaining)
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

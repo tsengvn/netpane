@@ -1,3 +1,4 @@
+import { memo, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import type {
   BreakpointsSnapshot,
   CaCertStatus,
@@ -11,8 +12,11 @@ import type {
 } from "../types/netpane";
 import {
   ActivityIcon,
+  ArchiveIcon,
+  ChevronDownIcon,
   ClientIcon,
   CpuIcon,
+  DownloadIcon,
   GlobeIcon,
   LayersIcon,
   LockIcon,
@@ -23,7 +27,10 @@ import {
   ShieldCheckIcon,
   SlidersIcon,
   StarIcon,
+  UploadIcon,
 } from "./Icons";
+
+const SIDEBAR_DOMAINS_PAGE_SIZE = 100;
 
 export type ActiveWorkspace =
   | "traffic"
@@ -59,6 +66,10 @@ export interface SidebarProps {
   onOpenMcpModal: () => void;
   onOpenDevicesEnvModal: () => void;
   onOpenCertWizard: () => void;
+  onExportHar?: () => Promise<void>;
+  onImportHarFile?: (file: File) => Promise<void>;
+  onExportSession?: () => Promise<void>;
+  onImportSessionFile?: (file: File) => Promise<void>;
 }
 
 function extractPortLabel(listenAddr: string): string {
@@ -69,7 +80,11 @@ function extractPortLabel(listenAddr: string): string {
   return listenAddr;
 }
 
-export function Sidebar({
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export const Sidebar = memo(function Sidebar({
   totalFlows,
   pinnedDomains,
   pinnedFlowCount,
@@ -94,13 +109,75 @@ export function Sidebar({
   onOpenMcpModal,
   onOpenDevicesEnvModal,
   onOpenCertWizard,
+  onExportHar,
+  onImportHarFile,
+  onExportSession,
+  onImportSessionFile,
 }: SidebarProps) {
-  const domainMap = new Map<string, DomainSummary>();
-  for (const d of domains) {
-    domainMap.set(d.host, d);
-  }
+  const [domainVisibleLimit, setDomainVisibleLimit] = useState(SIDEBAR_DOMAINS_PAGE_SIZE);
+  const [harMenuOpen, setHarMenuOpen] = useState(false);
+  const harMenuRef = useRef<HTMLDivElement | null>(null);
+  const harFileInputRef = useRef<HTMLInputElement | null>(null);
+  const sessionFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const pinnedList = Array.from(pinnedDomains).sort((a, b) => a.localeCompare(b));
+  useEffect(() => {
+    if (!harMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (harMenuRef.current && e.target instanceof Node && !harMenuRef.current.contains(e.target)) {
+        setHarMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setHarMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [harMenuOpen]);
+
+  const handleHarFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file && onImportHarFile) {
+      void onImportHarFile(file);
+    }
+  };
+
+  const handleSessionFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file && onImportSessionFile) {
+      void onImportSessionFile(file);
+    }
+  };
+
+  const hasHarSessionActions = Boolean(
+    onExportHar || onImportHarFile || onExportSession || onImportSessionFile,
+  );
+
+  const domainMap = useMemo(() => {
+    const map = new Map<string, DomainSummary>();
+    for (const d of domains) {
+      map.set(d.host, d);
+    }
+    return map;
+  }, [domains]);
+
+  const pinnedList = useMemo(
+    () => Array.from(pinnedDomains).sort(compareAscii),
+    [pinnedDomains],
+  );
+
+  const visibleDomains = useMemo(
+    () => (domains.length > domainVisibleLimit ? domains.slice(0, domainVisibleLimit) : domains),
+    [domains, domainVisibleLimit],
+  );
+  const hiddenDomainCount = Math.max(0, domains.length - visibleDomains.length);
 
   const isPaused = proxyStatus.capture_paused;
   const statusDotClass = !connected
@@ -420,47 +497,170 @@ export function Sidebar({
           {domains.length === 0 ? (
             <div className="source-empty">No captured domains yet</div>
           ) : (
-            domains.map((domain) => {
-              const isPinned = pinnedDomains.has(domain.host);
-              const isSelected =
-                sourceFilter.kind === "domain" && sourceFilter.host === domain.host;
-              return (
-                <div
-                  key={domain.host}
-                  className={`source-row-wrap ${isSelected ? "source-row-active" : ""}`}
+            <>
+              {visibleDomains.map((domain) => {
+                const isPinned = pinnedDomains.has(domain.host);
+                const isSelected =
+                  sourceFilter.kind === "domain" && sourceFilter.host === domain.host;
+                return (
+                  <div
+                    key={domain.host}
+                    className={`source-row-wrap ${isSelected ? "source-row-active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="source-row-btn"
+                      onClick={() => onSelectFilter({ kind: "domain", host: domain.host })}
+                      title={domain.host}
+                    >
+                      {domain.isSecure ? (
+                        <LockIcon size={12} className="source-icon icon-secure" />
+                      ) : (
+                        <GlobeIcon size={12} className="source-icon icon-plain" />
+                      )}
+                      <span className="source-label">{domain.host}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`pin-btn ${isPinned ? "pin-btn-active" : ""}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onTogglePinDomain(domain.host);
+                      }}
+                      aria-label={isPinned ? `Unpin ${domain.host}` : `Pin ${domain.host}`}
+                      title={isPinned ? `Unpin ${domain.host}` : `Pin ${domain.host}`}
+                    >
+                      <StarIcon size={12} filled={isPinned} />
+                    </button>
+                    <span className="count-pill tabular-nums">{domain.count.toLocaleString()}</span>
+                  </div>
+                );
+              })}
+              {hiddenDomainCount > 0 && (
+                <button
+                  type="button"
+                  className="sidebar-show-more-btn"
+                  onClick={() =>
+                    setDomainVisibleLimit((prev) => prev + SIDEBAR_DOMAINS_PAGE_SIZE)
+                  }
                 >
-                  <button
-                    type="button"
-                    className="source-row-btn"
-                    onClick={() => onSelectFilter({ kind: "domain", host: domain.host })}
-                    title={domain.host}
-                  >
-                    {domain.isSecure ? (
-                      <LockIcon size={12} className="source-icon icon-secure" />
-                    ) : (
-                      <GlobeIcon size={12} className="source-icon icon-plain" />
-                    )}
-                    <span className="source-label">{domain.host}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`pin-btn ${isPinned ? "pin-btn-active" : ""}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onTogglePinDomain(domain.host);
-                    }}
-                    aria-label={isPinned ? `Unpin ${domain.host}` : `Pin ${domain.host}`}
-                    title={isPinned ? `Unpin ${domain.host}` : `Pin ${domain.host}`}
-                  >
-                    <StarIcon size={12} filled={isPinned} />
-                  </button>
-                  <span className="count-pill tabular-nums">{domain.count.toLocaleString()}</span>
-                </div>
-              );
-            })
+                  Show {Math.min(hiddenDomainCount, SIDEBAR_DOMAINS_PAGE_SIZE)} more domains (
+                  {hiddenDomainCount.toLocaleString()} hidden)
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {hasHarSessionActions && (
+        <div className="sidebar-footer" ref={harMenuRef} data-testid="sidebar-footer">
+          <button
+            type="button"
+            className={`sidebar-ws-btn sidebar-footer-btn ${harMenuOpen ? "sidebar-ws-btn-active" : ""}`}
+            onClick={() => setHarMenuOpen((prev) => !prev)}
+            aria-haspopup="menu"
+            aria-expanded={harMenuOpen}
+            aria-label="HAR / Session"
+            data-testid="sidebar-har-session-btn"
+            title="Export/Import HAR 1.2 captures and save/open .netpane session archives"
+          >
+            <ArchiveIcon size={14} className="sidebar-ws-icon" />
+            <span className="sidebar-ws-label">HAR / Session</span>
+            <ChevronDownIcon size={11} className="sidebar-footer-chevron" />
+          </button>
+
+          <input
+            ref={harFileInputRef}
+            type="file"
+            accept=".har,.json,application/json"
+            className="sr-only-file-input"
+            onChange={handleHarFileChange}
+            data-testid="har-file-input"
+            aria-label="Import HAR 1.2 file"
+          />
+          <input
+            ref={sessionFileInputRef}
+            type="file"
+            accept=".netpane"
+            className="sr-only-file-input"
+            onChange={handleSessionFileChange}
+            data-testid="session-file-input"
+            aria-label="Open Netpane session file"
+          />
+
+          {harMenuOpen && (
+            <div
+              className="dropdown-menu sidebar-footer-menu"
+              role="menu"
+              aria-label="HAR and Session actions"
+              data-testid="sidebar-har-session-menu"
+            >
+              {onExportHar && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-menu-item"
+                  onClick={() => {
+                    setHarMenuOpen(false);
+                    void onExportHar();
+                  }}
+                  data-testid="menu-export-har-btn"
+                >
+                  <DownloadIcon size={13} />
+                  <span>Export HAR 1.2 (.har)</span>
+                </button>
+              )}
+              {onImportHarFile && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-menu-item"
+                  onClick={() => {
+                    setHarMenuOpen(false);
+                    harFileInputRef.current?.click();
+                  }}
+                  data-testid="menu-import-har-btn"
+                >
+                  <UploadIcon size={13} />
+                  <span>Import HAR 1.2…</span>
+                </button>
+              )}
+              <div className="dropdown-menu-divider" role="separator" />
+              {onExportSession && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-menu-item"
+                  onClick={() => {
+                    setHarMenuOpen(false);
+                    void onExportSession();
+                  }}
+                  data-testid="menu-export-session-btn"
+                >
+                  <ArchiveIcon size={13} />
+                  <span>Save Project (.netpane)</span>
+                </button>
+              )}
+              {onImportSessionFile && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="dropdown-menu-item"
+                  onClick={() => {
+                    setHarMenuOpen(false);
+                    sessionFileInputRef.current?.click();
+                  }}
+                  data-testid="menu-import-session-btn"
+                >
+                  <UploadIcon size={13} />
+                  <span>Open Project (.netpane)…</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
-}
+});

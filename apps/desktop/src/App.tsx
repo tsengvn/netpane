@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import {
   defaultNetpaneClient,
   getFlowDecodedBody,
@@ -12,7 +18,13 @@ import { DevicesAndEnvModal } from "./components/DevicesAndEnvModal";
 import { FilterBar } from "./components/FilterBar";
 import { FlowDiffModal } from "./components/FlowDiffModal";
 import { FlowTable } from "./components/FlowTable";
-import { AlertTriangleIcon, CheckIcon, CloseIcon, OctagonPauseIcon, PlayIcon } from "./components/Icons";
+import {
+  AlertTriangleIcon,
+  CheckIcon,
+  CloseIcon,
+  OctagonPauseIcon,
+  PlayIcon,
+} from "./components/Icons";
 import { InspectorPane } from "./components/InspectorPane";
 import { McpModal } from "./components/McpModal";
 import { NetworkThrottleModal } from "./components/NetworkThrottleModal";
@@ -65,7 +77,57 @@ function isInteractiveControl(target: EventTarget | null): boolean {
 export default function App({ client, pollIntervalMs }: AppProps = {}) {
   const storeClient = client ?? defaultNetpaneClient;
   const store = useFlowStore({ client: storeClient, pollIntervalMs });
+
+  // Destructure stable action callbacks from `store` so memoized panes never re-render
+  // due to callback identity churn and global listeners mount once.
+  const {
+    exportHarJson,
+    importHarJson,
+    exportSessionBase64,
+    importSessionBase64,
+    refreshMobilePortalStatus,
+    refreshTerminalEnvBundle,
+    refreshRulesSnapshot,
+    selectFlow,
+    refreshMcpStatus,
+    refreshSimulatorStatus,
+    refreshBreakpointsSnapshot,
+    refreshThrottleProfile,
+    refreshCaCertStatus,
+    sendComposedRequest,
+    clearFlows,
+    togglePause,
+    toggleSystemProxy,
+    setAutoScroll,
+    setUseRegex,
+    setSearchHeaders,
+    setSearchBodies,
+    setPinnedOnly,
+    setMitmOnly,
+  } = store;
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const sidebarSlotRef = useRef<HTMLDivElement | null>(null);
+  const inspectorSlotRef = useRef<HTMLDivElement | null>(null);
+
+  const filteredFlowsRef = useRef(store.filteredFlows);
+  filteredFlowsRef.current = store.filteredFlows;
+  const selectedFlowIdRef = useRef(store.selectedFlowId);
+  selectedFlowIdRef.current = store.selectedFlowId;
+  const selectedDetailRef = useRef(store.selectedDetail);
+  selectedDetailRef.current = store.selectedDetail;
+  const autoScrollRef = useRef(store.autoScroll);
+  autoScrollRef.current = store.autoScroll;
+  const useRegexRef = useRef(store.useRegex);
+  useRegexRef.current = store.useRegex;
+  const searchHeadersRef = useRef(store.searchHeaders);
+  searchHeadersRef.current = store.searchHeaders;
+  const searchBodiesRef = useRef(store.searchBodies);
+  searchBodiesRef.current = store.searchBodies;
+  const pinnedOnlyRef = useRef(store.pinnedOnly);
+  pinnedOnlyRef.current = store.pinnedOnly;
+  const mitmOnlyRef = useRef(store.mitmOnly);
+  mitmOnlyRef.current = store.mitmOnly;
 
   const [dock, setDock] = useState<InspectorDock>("right");
   const [sidebarWidth, setSidebarWidth] = useState(232);
@@ -138,23 +200,26 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
 
   const handleExportHar = useCallback(async () => {
     try {
-      const harJson = await store.exportHarJson();
+      const harJson = await exportHarJson();
       const blob = new Blob([harJson], { type: "application/json;charset=utf-8" });
       triggerBlobDownload(blob, "netpane-capture.har");
-      setSessionIoNotice({ tone: "success", message: "Exported HAR 1.2 capture (netpane-capture.har)." });
+      setSessionIoNotice({
+        tone: "success",
+        message: "Exported HAR 1.2 capture (netpane-capture.har).",
+      });
     } catch (err: unknown) {
       setSessionIoNotice({
         tone: "error",
         message: err instanceof Error ? err.message : "Failed to export HAR 1.2 file.",
       });
     }
-  }, [store, triggerBlobDownload]);
+  }, [exportHarJson, triggerBlobDownload]);
 
   const handleImportHarFile = useCallback(
     async (file: File) => {
       try {
         const text = await readFileAsText(file);
-        const importedCount = await store.importHarJson(text);
+        const importedCount = await importHarJson(text);
         setSessionIoNotice({
           tone: "success",
           message: `Imported ${importedCount} ${importedCount === 1 ? "flow" : "flows"} from ${file.name}.`,
@@ -166,12 +231,12 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         });
       }
     },
-    [store, readFileAsText],
+    [importHarJson, readFileAsText],
   );
 
   const handleExportSession = useCallback(async () => {
     try {
-      const b64 = await store.exportSessionBase64();
+      const b64 = await exportSessionBase64();
       const bytes = base64ToBytes(b64);
       const buffer = bytes.buffer.slice(
         bytes.byteOffset,
@@ -186,14 +251,14 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         message: err instanceof Error ? err.message : "Failed to save .netpane project.",
       });
     }
-  }, [store, triggerBlobDownload]);
+  }, [exportSessionBase64, triggerBlobDownload]);
 
   const handleImportSessionFile = useCallback(
     async (file: File) => {
       try {
         const bytes = await readFileAsBytes(file);
         const b64 = bytesToBase64(bytes);
-        const importedCount = await store.importSessionBase64(b64);
+        const importedCount = await importSessionBase64(b64);
         setSessionIoNotice({
           tone: "success",
           message: `Opened ${file.name} (${importedCount} ${importedCount === 1 ? "flow" : "flows"} restored).`,
@@ -205,7 +270,7 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         });
       }
     },
-    [store, readFileAsBytes],
+    [importSessionBase64, readFileAsBytes],
   );
 
   const handleOpenDevicesEnvModal = useCallback(() => {
@@ -217,9 +282,9 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
     setThrottleModalOpen(false);
     setDiffModalOpen(false);
     setDevicesModalOpen(true);
-    void store.refreshMobilePortalStatus();
-    void store.refreshTerminalEnvBundle();
-  }, [store]);
+    void refreshMobilePortalStatus();
+    void refreshTerminalEnvBundle();
+  }, [refreshMobilePortalStatus, refreshTerminalEnvBundle]);
 
   const handleOpenDiffModal = useCallback((leftId: number, rightId?: number | null) => {
     setCertWizardOpen(false);
@@ -246,9 +311,9 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
       setRuleDraftPrefill(draft);
       setRulePrefillNonce((prev) => prev + 1);
       setSslDrawerOpen(true);
-      void store.refreshRulesSnapshot();
+      void refreshRulesSnapshot();
     },
-    [store],
+    [refreshRulesSnapshot],
   );
 
   const handleSelectLiveTraffic = useCallback(() => {
@@ -300,19 +365,18 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
       setActiveComposerTabId(newTab.id);
       setComposerOpen(true);
 
-      // Hydrate full decoded request body from netpanebody:// stream when running in Tauri
-      // if body was truncated, compressed, or omitted from inline preview.
-      const reqBody = matchedDetail?.request_body;
-      const shouldHydrateDecoded =
-        isTauriRuntime() &&
-        reqBody &&
-        reqBody.total_wire_bytes > 0 &&
-        (reqBody.truncated || !reqBody.preview_utf8 || Boolean(reqBody.content_encoding));
+      const hydrateDetail = (effectiveDetail: FlowDetail) => {
+        const reqBody = effectiveDetail.request_body;
+        const shouldHydrateDecoded =
+          isTauriRuntime() &&
+          reqBody &&
+          reqBody.total_wire_bytes > 0 &&
+          (reqBody.truncated || !reqBody.preview_utf8 || Boolean(reqBody.content_encoding));
 
-      if (shouldHydrateDecoded) {
+        if (!shouldHydrateDecoded) return;
         const targetTabId = newTab.id;
         const contentType =
-          matchedDetail?.request_headers.find(([k]) => k.toLowerCase() === "content-type")?.[1] ??
+          effectiveDetail.request_headers.find(([k]) => k.toLowerCase() === "content-type")?.[1] ??
           null;
         void getFlowDecodedBody(summary.id, "request", reqBody.preview_utf8).then((decoded) => {
           if (!decoded) return;
@@ -330,9 +394,35 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
             ),
           );
         });
+      };
+
+      if (matchedDetail) {
+        hydrateDetail(matchedDetail);
+      } else {
+        const targetTabId = newTab.id;
+        void storeClient.getFlowDetail(summary.id).then((fetched) => {
+          if (!fetched) return;
+          const refreshedTab = cloneFlowToComposerTab(fetched.summary, fetched);
+          setComposerTabs((prev) =>
+            prev.map((tab) =>
+              tab.id === targetTabId ? { ...refreshedTab, id: targetTabId } : tab,
+            ),
+          );
+          hydrateDetail(fetched);
+        });
       }
     },
-    [],
+    [storeClient],
+  );
+
+  const handleOpenInComposerFromRow = useCallback(
+    (summary: FlowRowSummary) => {
+      const currentDetail = selectedDetailRef.current;
+      const matched =
+        currentDetail && currentDetail.summary.id === summary.id ? currentDetail : null;
+      handleOpenInComposer(summary, matched);
+    },
+    [handleOpenInComposer],
   );
 
   const handleNewComposerTab = useCallback(() => {
@@ -382,10 +472,10 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
 
   const handleJumpToRecordedFlow = useCallback(
     (flowId: number) => {
-      store.selectFlow(flowId);
+      selectFlow(flowId);
       setComposerOpen(false);
     },
-    [store],
+    [selectFlow],
   );
 
   const handleOpenMcpModal = useCallback(() => {
@@ -397,9 +487,9 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
     setDevicesModalOpen(false);
     setDiffModalOpen(false);
     setMcpModalOpen(true);
-    void store.refreshMcpStatus();
-    void store.refreshSimulatorStatus();
-  }, [store]);
+    void refreshMcpStatus();
+    void refreshSimulatorStatus();
+  }, [refreshMcpStatus, refreshSimulatorStatus]);
 
   const handleOpenBreakpoints = useCallback(() => {
     setCertWizardOpen(false);
@@ -410,8 +500,8 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
     setDevicesModalOpen(false);
     setDiffModalOpen(false);
     setBreakpointsOpen(true);
-    void store.refreshBreakpointsSnapshot();
-  }, [store]);
+    void refreshBreakpointsSnapshot();
+  }, [refreshBreakpointsSnapshot]);
 
   const handleOpenThrottleModal = useCallback(() => {
     setCertWizardOpen(false);
@@ -422,8 +512,8 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
     setDevicesModalOpen(false);
     setDiffModalOpen(false);
     setThrottleModalOpen(true);
-    void store.refreshThrottleProfile();
-  }, [store]);
+    void refreshThrottleProfile();
+  }, [refreshThrottleProfile]);
 
   const handleQuickRepeat = useCallback(
     async (summary: FlowRowSummary, detail: FlowDetail | null) => {
@@ -455,32 +545,78 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         decodedBodyOverride,
       );
       const spec = buildComposeRequestSpec(clonedTab);
-      const result = await store.sendComposedRequest(spec);
-      store.selectFlow(result.recorded_flow_id);
+      const result = await sendComposedRequest(spec);
+      selectFlow(result.recorded_flow_id);
     },
-    [store, storeClient],
+    [sendComposedRequest, selectFlow, storeClient],
+  );
+
+  const handleQuickRepeatFromRow = useCallback(
+    async (summary: FlowRowSummary) => {
+      const currentDetail = selectedDetailRef.current;
+      const matched =
+        currentDetail && currentDetail.summary.id === summary.id ? currentDetail : null;
+      await handleQuickRepeat(summary, matched);
+    },
+    [handleQuickRepeat],
+  );
+
+  const handleToggleSidebar = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
+  const handleTogglePauseClick = useCallback(() => void togglePause(), [togglePause]);
+  const handleClearClick = useCallback(() => void clearFlows(), [clearFlows]);
+  const handleToggleAutoScroll = useCallback(
+    () => setAutoScroll(!autoScrollRef.current),
+    [setAutoScroll],
+  );
+  const handleToggleDock = useCallback(
+    () => setDock((prev) => (prev === "right" ? "bottom" : "right")),
+    [],
+  );
+  const handleToggleSystemProxyClick = useCallback(
+    () => void toggleSystemProxy(),
+    [toggleSystemProxy],
+  );
+  const handleToggleRegex = useCallback(() => setUseRegex(!useRegexRef.current), [setUseRegex]);
+  const handleToggleSearchHeaders = useCallback(
+    () => setSearchHeaders(!searchHeadersRef.current),
+    [setSearchHeaders],
+  );
+  const handleToggleSearchBodies = useCallback(
+    () => setSearchBodies(!searchBodiesRef.current),
+    [setSearchBodies],
+  );
+  const handleTogglePinnedOnly = useCallback(
+    () => setPinnedOnly(!pinnedOnlyRef.current),
+    [setPinnedOnly],
+  );
+  const handleToggleMitmOnly = useCallback(
+    () => setMitmOnly(!mitmOnlyRef.current),
+    [setMitmOnly],
   );
 
   // Global keyboard shortcuts: Space (Pause/Resume), Cmd/Ctrl+K (Clear), / (Search), ArrowUp/Down
+  // Uses refs for live flow list and selection so this listener never churns on traffic updates.
+  const anyModalOpen =
+    certWizardOpen ||
+    sslDrawerOpen ||
+    composerOpen ||
+    mcpModalOpen ||
+    breakpointsOpen ||
+    throttleModalOpen ||
+    devicesModalOpen ||
+    diffModalOpen;
+  const anyModalOpenRef = useRef(anyModalOpen);
+  anyModalOpenRef.current = anyModalOpen;
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.defaultPrevented ||
-        certWizardOpen ||
-        sslDrawerOpen ||
-        composerOpen ||
-        mcpModalOpen ||
-        breakpointsOpen ||
-        throttleModalOpen ||
-        devicesModalOpen ||
-        diffModalOpen
-      ) {
+      if (e.defaultPrevented || anyModalOpenRef.current) {
         return;
       }
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        void store.clearFlows();
+        void clearFlows();
         return;
       }
 
@@ -496,53 +632,43 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
       if (e.code === "Space" && !e.metaKey && !e.ctrlKey && !e.altKey) {
         if (!isInteractiveControl(e.target)) {
           e.preventDefault();
-          void store.togglePause();
+          void togglePause();
         }
         return;
       }
 
+      const flows = filteredFlowsRef.current;
       if (
         (e.key === "ArrowDown" || e.key === "ArrowUp") &&
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
         !isEditableElement(e.target) &&
-        store.filteredFlows.length > 0
+        flows.length > 0
       ) {
         e.preventDefault();
-        const currentIdx =
-          store.selectedFlowId !== null
-            ? store.filteredFlows.findIndex((f) => f.id === store.selectedFlowId)
-            : -1;
+        const selectedId = selectedFlowIdRef.current;
+        const currentIdx = selectedId !== null ? flows.findIndex((f) => f.id === selectedId) : -1;
         const nextIdx =
           e.key === "ArrowDown"
             ? currentIdx < 0
               ? 0
-              : Math.min(store.filteredFlows.length - 1, currentIdx + 1)
+              : Math.min(flows.length - 1, currentIdx + 1)
             : currentIdx <= 0
               ? 0
               : currentIdx - 1;
-        const targetFlow = store.filteredFlows[nextIdx];
+        const targetFlow = flows[nextIdx];
         if (targetFlow) {
-          store.selectFlow(targetFlow.id);
+          selectFlow(targetFlow.id);
         }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    store,
-    certWizardOpen,
-    sslDrawerOpen,
-    composerOpen,
-    mcpModalOpen,
-    breakpointsOpen,
-    throttleModalOpen,
-    devicesModalOpen,
-    diffModalOpen,
-  ]);
+  }, [clearFlows, togglePause, selectFlow]);
 
+  // Direct DOM style resize during drag -> 0 React re-renders per frame; commits state once on pointerup.
   const startSidebarResize = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -551,12 +677,17 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
       let rafId: number | null = null;
       let latestWidth = startWidth;
 
+      const applyDom = () => {
+        if (sidebarSlotRef.current) {
+          sidebarSlotRef.current.style.width = `${latestWidth}px`;
+        }
+      };
       const onMove = (moveEvt: PointerEvent) => {
         latestWidth = Math.min(380, Math.max(196, startWidth + (moveEvt.clientX - startX)));
         if (rafId === null) {
           rafId = window.requestAnimationFrame(() => {
             rafId = null;
-            setSidebarWidth(latestWidth);
+            applyDom();
           });
         }
       };
@@ -564,8 +695,9 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
-          setSidebarWidth(latestWidth);
         }
+        applyDom();
+        setSidebarWidth(latestWidth);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
       };
@@ -584,12 +716,17 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         let rafId: number | null = null;
         let latestWidth = startWidth;
 
+        const applyDom = () => {
+          if (inspectorSlotRef.current) {
+            inspectorSlotRef.current.style.width = `${latestWidth}px`;
+          }
+        };
         const onMove = (moveEvt: PointerEvent) => {
           latestWidth = Math.min(820, Math.max(300, startWidth - (moveEvt.clientX - startX)));
           if (rafId === null) {
             rafId = window.requestAnimationFrame(() => {
               rafId = null;
-              setInspectorWidth(latestWidth);
+              applyDom();
             });
           }
         };
@@ -597,8 +734,9 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
           if (rafId !== null) {
             window.cancelAnimationFrame(rafId);
             rafId = null;
-            setInspectorWidth(latestWidth);
           }
+          applyDom();
+          setInspectorWidth(latestWidth);
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
         };
@@ -610,12 +748,17 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         let rafId: number | null = null;
         let latestHeight = startHeight;
 
+        const applyDom = () => {
+          if (inspectorSlotRef.current) {
+            inspectorSlotRef.current.style.height = `${latestHeight}px`;
+          }
+        };
         const onMove = (moveEvt: PointerEvent) => {
           latestHeight = Math.min(560, Math.max(180, startHeight - (moveEvt.clientY - startY)));
           if (rafId === null) {
             rafId = window.requestAnimationFrame(() => {
               rafId = null;
-              setInspectorHeight(latestHeight);
+              applyDom();
             });
           }
         };
@@ -623,8 +766,9 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
           if (rafId !== null) {
             window.cancelAnimationFrame(rafId);
             rafId = null;
-            setInspectorHeight(latestHeight);
           }
+          applyDom();
+          setInspectorHeight(latestHeight);
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
         };
@@ -658,8 +802,8 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
     setDevicesModalOpen(false);
     setDiffModalOpen(false);
     setCertWizardOpen(true);
-    void store.refreshCaCertStatus();
-  }, [store]);
+    void refreshCaCertStatus();
+  }, [refreshCaCertStatus]);
 
   const handleOpenSslRules = useCallback(() => {
     setCertWizardOpen(false);
@@ -671,12 +815,13 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
     setDiffModalOpen(false);
     setRuleDraftPrefill(null);
     setSslDrawerOpen(true);
-    void store.refreshRulesSnapshot();
-  }, [store]);
+    void refreshRulesSnapshot();
+  }, [refreshRulesSnapshot]);
 
   return (
     <div className="shell shell-e1-frame" data-testid="app-shell">
       <div
+        ref={sidebarSlotRef}
         className={`sidebar-slot ${sidebarCollapsed ? "sidebar-slot-collapsed" : ""}`}
         style={sidebarCollapsed ? undefined : { width: `${sidebarWidth}px` }}
         data-testid="sidebar-slot"
@@ -707,6 +852,10 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
           onOpenMcpModal={handleOpenMcpModal}
           onOpenDevicesEnvModal={handleOpenDevicesEnvModal}
           onOpenCertWizard={handleOpenCertWizard}
+          onExportHar={handleExportHar}
+          onImportHarFile={handleImportHarFile}
+          onExportSession={handleExportSession}
+          onImportSessionFile={handleImportSessionFile}
         />
       </div>
 
@@ -735,17 +884,13 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
           systemProxyLoading={store.systemProxyLoading}
           systemProxyError={store.systemProxyError}
           throttleProfile={store.throttleProfile}
-          onToggleSidebar={() => setSidebarCollapsed((prev) => !prev)}
-          onTogglePause={() => void store.togglePause()}
-          onClear={() => void store.clearFlows()}
-          onToggleAutoScroll={() => store.setAutoScroll(!store.autoScroll)}
-          onToggleDock={() => setDock((prev) => (prev === "right" ? "bottom" : "right"))}
-          onToggleSystemProxy={() => void store.toggleSystemProxy()}
+          onToggleSidebar={handleToggleSidebar}
+          onTogglePause={handleTogglePauseClick}
+          onClear={handleClearClick}
+          onToggleAutoScroll={handleToggleAutoScroll}
+          onToggleDock={handleToggleDock}
+          onToggleSystemProxy={handleToggleSystemProxyClick}
           onOpenThrottleModal={handleOpenThrottleModal}
-          onExportHar={handleExportHar}
-          onImportHarFile={handleImportHarFile}
-          onExportSession={handleExportSession}
-          onImportSessionFile={handleImportSessionFile}
         />
 
         {sessionIoNotice && (
@@ -790,15 +935,15 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
           queryError={store.filterQueryError}
           searchInputRef={searchInputRef}
           onSearchChange={store.setSearchQuery}
-          onToggleRegex={() => store.setUseRegex(!store.useRegex)}
-          onToggleSearchHeaders={() => store.setSearchHeaders(!store.searchHeaders)}
-          onToggleSearchBodies={() => store.setSearchBodies(!store.searchBodies)}
+          onToggleRegex={handleToggleRegex}
+          onToggleSearchHeaders={handleToggleSearchHeaders}
+          onToggleSearchBodies={handleToggleSearchBodies}
           onToggleMethod={store.toggleMethodFilter}
           onToggleStatusGroup={store.toggleStatusGroupFilter}
           onToggleContentCategory={store.toggleContentCategoryFilter}
           onClearContentCategories={store.clearContentCategoryFilters}
-          onTogglePinnedOnly={() => store.setPinnedOnly(!store.pinnedOnly)}
-          onToggleMitmOnly={() => store.setMitmOnly(!store.mitmOnly)}
+          onTogglePinnedOnly={handleTogglePinnedOnly}
+          onToggleMitmOnly={handleToggleMitmOnly}
           onResetFilters={store.resetFilters}
         />
 
@@ -862,9 +1007,19 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
                 pinnedDomains={store.pinnedDomains}
                 autoScroll={store.autoScroll}
                 proxyAddress={store.proxyStatus.proxy_ipv4}
+                rulesSnapshot={store.rulesSnapshot}
+                diffLeftFlowId={diffLeftFlowId}
                 onSelectFlow={store.selectFlow}
                 onTogglePinDomain={store.togglePinDomain}
                 onAutoScrollChange={store.setAutoScroll}
+                onCreateRuleFromFlow={handleCreateRuleFromFlow}
+                onBlockHost={store.blockHost}
+                onEnableSslForHost={store.enableSslForHost}
+                onBypassSslForHost={store.bypassSslForHost}
+                onQuickRepeat={handleQuickRepeatFromRow}
+                onOpenInComposer={handleOpenInComposerFromRow}
+                onMarkFlowForDiff={setDiffLeftFlowId}
+                onOpenDiffModal={handleOpenDiffModal}
               />
             </div>
 
@@ -877,6 +1032,7 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
             />
 
             <div
+              ref={inspectorSlotRef}
               className="inspector-slot"
               style={
                 dock === "right"
@@ -895,8 +1051,6 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
                 rulesSnapshot={store.rulesSnapshot}
                 onEnableSslForHost={store.enableSslForHost}
                 onBypassSslForHost={store.bypassSslForHost}
-                onCreateRuleFromFlow={handleCreateRuleFromFlow}
-                onBlockHost={store.blockHost}
                 onOpenInComposer={handleOpenInComposer}
                 onQuickRepeat={handleQuickRepeat}
                 onSelectFlow={store.selectFlow}
@@ -911,122 +1065,138 @@ export default function App({ client, pollIntervalMs }: AppProps = {}) {
         </main>
       </div>
 
-      <CertWizardModal
-        open={certWizardOpen}
-        caCertStatus={store.caCertStatus}
-        rulesSnapshot={store.rulesSnapshot}
-        installing={store.caCertInstalling}
-        error={store.caCertError}
-        onClose={() => setCertWizardOpen(false)}
-        onInstallCaCert={store.installCaCert}
-        onExportCaCertPem={store.exportCaCertPem}
-        onRefreshStatus={store.refreshCaCertStatus}
-        onBypassHost={store.bypassSslForHost}
-      />
+      {certWizardOpen && (
+        <CertWizardModal
+          open={certWizardOpen}
+          caCertStatus={store.caCertStatus}
+          rulesSnapshot={store.rulesSnapshot}
+          installing={store.caCertInstalling}
+          error={store.caCertError}
+          onClose={() => setCertWizardOpen(false)}
+          onInstallCaCert={store.installCaCert}
+          onExportCaCertPem={store.exportCaCertPem}
+          onRefreshStatus={store.refreshCaCertStatus}
+          onBypassHost={store.bypassSslForHost}
+        />
+      )}
 
-      <RulesManagerDrawer
-        open={sslDrawerOpen}
-        rulesSnapshot={store.rulesSnapshot}
-        saving={store.rulesSaving}
-        error={store.rulesError}
-        draftPrefill={ruleDraftPrefill}
-        prefillNonce={rulePrefillNonce}
-        scriptLogs={store.scriptLogs}
-        scriptLogsLoading={store.scriptLogsLoading}
-        onClose={() => setSslDrawerOpen(false)}
-        onUpsertRule={store.upsertRule}
-        onDeleteRule={store.deleteRule}
-        onUpdateSslSettings={store.updateSslSettings}
-        onTestScript={store.testScript}
-        onRefreshScriptLogs={store.refreshScriptLogs}
-        onClearScriptLogs={store.clearScriptLogs}
-      />
+      {sslDrawerOpen && (
+        <RulesManagerDrawer
+          open={sslDrawerOpen}
+          rulesSnapshot={store.rulesSnapshot}
+          saving={store.rulesSaving}
+          error={store.rulesError}
+          draftPrefill={ruleDraftPrefill}
+          prefillNonce={rulePrefillNonce}
+          scriptLogs={store.scriptLogs}
+          scriptLogsLoading={store.scriptLogsLoading}
+          onClose={() => setSslDrawerOpen(false)}
+          onUpsertRule={store.upsertRule}
+          onDeleteRule={store.deleteRule}
+          onUpdateSslSettings={store.updateSslSettings}
+          onTestScript={store.testScript}
+          onRefreshScriptLogs={store.refreshScriptLogs}
+          onClearScriptLogs={store.clearScriptLogs}
+        />
+      )}
 
-      <ComposerPanel
-        open={composerOpen}
-        tabs={composerTabs}
-        activeTabId={activeComposerTabId}
-        onClose={() => setComposerOpen(false)}
-        onSelectTab={setActiveComposerTabId}
-        onNewTab={handleNewComposerTab}
-        onDuplicateTab={handleDuplicateComposerTab}
-        onCloseTab={handleCloseComposerTab}
-        onUpdateTab={handleUpdateComposerTab}
-        onSendRequest={store.sendComposedRequest}
-        onJumpToFlow={handleJumpToRecordedFlow}
-      />
+      {composerOpen && (
+        <ComposerPanel
+          open={composerOpen}
+          tabs={composerTabs}
+          activeTabId={activeComposerTabId}
+          onClose={() => setComposerOpen(false)}
+          onSelectTab={setActiveComposerTabId}
+          onNewTab={handleNewComposerTab}
+          onDuplicateTab={handleDuplicateComposerTab}
+          onCloseTab={handleCloseComposerTab}
+          onUpdateTab={handleUpdateComposerTab}
+          onSendRequest={store.sendComposedRequest}
+          onJumpToFlow={handleJumpToRecordedFlow}
+        />
+      )}
 
-      <McpModal
-        open={mcpModalOpen}
-        mcpStatus={store.mcpStatus}
-        mcpLoading={store.mcpLoading}
-        mcpError={store.mcpError}
-        simulatorStatus={store.simulatorStatus}
-        simulatorLoading={store.simulatorLoading}
-        simulatorError={store.simulatorError}
-        clearingMocks={store.rulesSaving}
-        onClose={() => setMcpModalOpen(false)}
-        onRefreshMcpStatus={store.refreshMcpStatus}
-        onClearMcpMocks={store.clearMcpMocks}
-        onRefreshSimulatorStatus={store.refreshSimulatorStatus}
-        onSetupSimulator={store.setupSimulator}
-      />
+      {mcpModalOpen && (
+        <McpModal
+          open={mcpModalOpen}
+          mcpStatus={store.mcpStatus}
+          mcpLoading={store.mcpLoading}
+          mcpError={store.mcpError}
+          simulatorStatus={store.simulatorStatus}
+          simulatorLoading={store.simulatorLoading}
+          simulatorError={store.simulatorError}
+          clearingMocks={store.rulesSaving}
+          onClose={() => setMcpModalOpen(false)}
+          onRefreshMcpStatus={store.refreshMcpStatus}
+          onClearMcpMocks={store.clearMcpMocks}
+          onRefreshSimulatorStatus={store.refreshSimulatorStatus}
+          onSetupSimulator={store.setupSimulator}
+        />
+      )}
 
-      <BreakpointPanel
-        open={breakpointsOpen}
-        snapshot={store.breakpointsSnapshot}
-        saving={store.breakpointsSaving}
-        error={store.breakpointsError}
-        onClose={() => setBreakpointsOpen(false)}
-        onRefresh={store.refreshBreakpointsSnapshot}
-        onUpdateSettings={store.updateBreakpointSettings}
-        onResolve={store.resolveBreakpoint}
-        onResumeAll={store.resumeAllBreakpoints}
-        onOpenBreakpointRules={() =>
-          handleCreateRuleFromFlow({
-            actionKind: "breakpoint",
-            intercept_request: true,
-            intercept_response: true,
-          })
-        }
-      />
+      {breakpointsOpen && (
+        <BreakpointPanel
+          open={breakpointsOpen}
+          snapshot={store.breakpointsSnapshot}
+          saving={store.breakpointsSaving}
+          error={store.breakpointsError}
+          onClose={() => setBreakpointsOpen(false)}
+          onRefresh={store.refreshBreakpointsSnapshot}
+          onUpdateSettings={store.updateBreakpointSettings}
+          onResolve={store.resolveBreakpoint}
+          onResumeAll={store.resumeAllBreakpoints}
+          onOpenBreakpointRules={() =>
+            handleCreateRuleFromFlow({
+              actionKind: "breakpoint",
+              intercept_request: true,
+              intercept_response: true,
+            })
+          }
+        />
+      )}
 
-      <NetworkThrottleModal
-        open={throttleModalOpen}
-        profile={store.throttleProfile}
-        saving={store.throttleSaving}
-        error={store.throttleError}
-        onClose={() => setThrottleModalOpen(false)}
-        onApplyProfile={store.setThrottleProfile}
-        onOpenThrottleRules={() =>
-          handleCreateRuleFromFlow({
-            actionKind: "throttle",
-          })
-        }
-      />
+      {throttleModalOpen && (
+        <NetworkThrottleModal
+          open={throttleModalOpen}
+          profile={store.throttleProfile}
+          saving={store.throttleSaving}
+          error={store.throttleError}
+          onClose={() => setThrottleModalOpen(false)}
+          onApplyProfile={store.setThrottleProfile}
+          onOpenThrottleRules={() =>
+            handleCreateRuleFromFlow({
+              actionKind: "throttle",
+            })
+          }
+        />
+      )}
 
-      <FlowDiffModal
-        open={diffModalOpen}
-        flows={store.allFlows}
-        initialLeftFlowId={diffModalLeftId}
-        initialRightFlowId={diffModalRightId}
-        onClose={() => setDiffModalOpen(false)}
-        onDiffFlows={store.diffFlows}
-      />
+      {diffModalOpen && (
+        <FlowDiffModal
+          open={diffModalOpen}
+          flows={store.allFlows}
+          initialLeftFlowId={diffModalLeftId}
+          initialRightFlowId={diffModalRightId}
+          onClose={() => setDiffModalOpen(false)}
+          onDiffFlows={store.diffFlows}
+        />
+      )}
 
-      <DevicesAndEnvModal
-        open={devicesModalOpen}
-        mobilePortalStatus={store.mobilePortalStatus}
-        mobilePortalLoading={store.mobilePortalLoading}
-        mobilePortalError={store.mobilePortalError}
-        terminalEnvBundle={store.terminalEnvBundle}
-        terminalEnvLoading={store.terminalEnvLoading}
-        terminalEnvError={store.terminalEnvError}
-        onClose={() => setDevicesModalOpen(false)}
-        onRefreshMobilePortal={store.refreshMobilePortalStatus}
-        onSetMobileAllowRemote={store.setMobileAllowRemote}
-        onRefreshTerminalEnv={store.refreshTerminalEnvBundle}
-      />
+      {devicesModalOpen && (
+        <DevicesAndEnvModal
+          open={devicesModalOpen}
+          mobilePortalStatus={store.mobilePortalStatus}
+          mobilePortalLoading={store.mobilePortalLoading}
+          mobilePortalError={store.mobilePortalError}
+          terminalEnvBundle={store.terminalEnvBundle}
+          terminalEnvLoading={store.terminalEnvLoading}
+          terminalEnvError={store.terminalEnvError}
+          onClose={() => setDevicesModalOpen(false)}
+          onRefreshMobilePortal={store.refreshMobilePortalStatus}
+          onSetMobileAllowRemote={store.setMobileAllowRemote}
+          onRefreshTerminalEnv={store.refreshTerminalEnvBundle}
+        />
+      )}
     </div>
   );
 }

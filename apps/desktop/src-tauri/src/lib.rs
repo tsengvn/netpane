@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -60,9 +60,10 @@ pub struct PinsSnapshot {
     pub pinned_hosts: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct AppState {
     store: Arc<FlowStore>,
-    server: Arc<Mutex<Option<Arc<ProxyServer>>>>,
+    server: Option<Arc<ProxyServer>>,
 }
 
 impl AppState {
@@ -71,7 +72,7 @@ impl AppState {
         let store = server.store();
         Self {
             store,
-            server: Arc::new(Mutex::new(Some(Arc::new(server)))),
+            server: Some(Arc::new(server)),
         }
     }
 
@@ -79,7 +80,7 @@ impl AppState {
     pub fn empty_fallback() -> Self {
         Self {
             store: Arc::new(FlowStore::new()),
-            server: Arc::new(Mutex::new(None)),
+            server: None,
         }
     }
 
@@ -90,9 +91,8 @@ impl AppState {
 
     #[must_use]
     pub fn proxy_status(&self) -> ProxyStatus {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
         let flow_count = self.store.len();
-        if let Some(server) = guard.as_ref() {
+        if let Some(server) = self.server.as_ref() {
             let disc = server.discovery();
             let capture_paused = server.is_capture_paused();
             ProxyStatus {
@@ -146,64 +146,53 @@ impl AppState {
 
     #[must_use]
     pub fn set_capture_paused(&self, paused: bool) -> ProxyStatus {
-        {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(server) = guard.as_ref() {
-                server.set_capture_paused(paused);
-            }
+        if let Some(server) = self.server.as_ref() {
+            server.set_capture_paused(paused);
         }
         self.proxy_status()
     }
 
     pub fn ca_cert_status(&self) -> Result<CaCertStatus, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(ProxyServer::cert_status)
             .ok_or_else(|| "proxy server is not running".to_string())
     }
 
     pub fn export_ca_cert_pem(&self) -> Result<String, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_ref()
             .map(|server| server.ca().cert_pem().to_string())
             .ok_or_else(|| "proxy server is not running".to_string())
     }
 
     pub async fn install_ca_cert(&self) -> Result<CaCertStatus, String> {
-        let (der_path, pem_path) = {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            let server = guard
-                .as_ref()
-                .ok_or_else(|| "proxy server is not running".to_string())?;
-            let ca = server.ca();
-            (
-                ca.cert_der_path().to_path_buf(),
-                ca.cert_pem_path().to_path_buf(),
-            )
-        };
+        let server = self
+            .server
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
+        let ca = server.ca();
+        let der_path = ca.cert_der_path().to_path_buf();
+        let pem_path = ca.cert_pem_path().to_path_buf();
 
         let install_res = tokio::task::spawn_blocking(move || {
-            os_sys::default_cert_store().install_user_ca(&der_path, &pem_path)
+            let res = os_sys::default_cert_store().install_user_ca(&der_path, &pem_path);
+            if res.is_ok() {
+                ca.refresh_trust_status();
+            }
+            res
         })
         .await
         .map_err(|err| format!("certificate install task failed: {err}"))?;
 
         install_res.map_err(|err| format!("certificate install failed: {err}"))?;
-        {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(server) = guard.as_ref() {
-                server.ca().refresh_trust_status();
-            }
-        }
         self.ca_cert_status()
     }
 
     #[must_use]
     pub fn rules_snapshot(&self) -> RulesSnapshot {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = guard.as_ref() {
+        if let Some(server) = self.server.as_ref() {
             server.rules_snapshot()
         } else {
             empty_rules_snapshot()
@@ -211,8 +200,7 @@ impl AppState {
     }
 
     pub fn upsert_rule(&self, rule: RuleEntry) -> Result<RulesSnapshot, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = guard.as_ref() {
+        if let Some(server) = self.server.as_ref() {
             server.try_upsert_rule(rule).map_err(str::to_string)
         } else {
             Err("proxy server is not running".to_string())
@@ -221,8 +209,7 @@ impl AppState {
 
     #[must_use]
     pub fn delete_rule(&self, rule_id: &str) -> RulesSnapshot {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = guard.as_ref() {
+        if let Some(server) = self.server.as_ref() {
             server.delete_rule(rule_id)
         } else {
             empty_rules_snapshot()
@@ -235,8 +222,7 @@ impl AppState {
         ssl_proxying_enabled: Option<bool>,
         honor_system_bypass: Option<bool>,
     ) -> RulesSnapshot {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(server) = guard.as_ref() {
+        if let Some(server) = self.server.as_ref() {
             server.update_ssl_settings(ssl_proxying_enabled, honor_system_bypass)
         } else {
             empty_rules_snapshot()
@@ -253,8 +239,8 @@ impl AppState {
 
     #[must_use]
     pub fn pins_snapshot(&self) -> PinsSnapshot {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        let pinned_hosts = guard
+        let pinned_hosts = self
+            .server
             .as_deref()
             .map(ProxyServer::pinned_hosts)
             .unwrap_or_default();
@@ -262,8 +248,8 @@ impl AppState {
     }
 
     pub fn toggle_pin(&self, host: &str, pinned: Option<bool>) -> Result<PinsSnapshot, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        let server = guard
+        let server = self
+            .server
             .as_ref()
             .ok_or_else(|| "proxy server is not running".to_string())?;
         let pinned_hosts = server.toggle_pin(host, pinned).map_err(str::to_string)?;
@@ -271,56 +257,49 @@ impl AppState {
     }
 
     pub async fn system_proxy_status(&self) -> Result<SystemProxyStatus, String> {
-        let server_arc = Arc::clone(&self.server);
-        tokio::task::spawn_blocking(move || {
-            let guard = server_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            let server = guard
-                .as_ref()
-                .ok_or_else(|| "proxy server is not running".to_string())?;
-            server.system_proxy_status()
-        })
-        .await
-        .map_err(|err| format!("system proxy status task failed: {err}"))?
+        let server = self
+            .server
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
+        tokio::task::spawn_blocking(move || server.system_proxy_status())
+            .await
+            .map_err(|err| format!("system proxy status task failed: {err}"))?
     }
 
     pub async fn set_system_proxy(&self, enabled: bool) -> Result<SystemProxyStatus, String> {
-        let server_arc = Arc::clone(&self.server);
-        tokio::task::spawn_blocking(move || {
-            let guard = server_arc.lock().unwrap_or_else(PoisonError::into_inner);
-            let server = guard
-                .as_ref()
-                .ok_or_else(|| "proxy server is not running".to_string())?;
-            server.set_system_proxy_enabled(enabled)
-        })
-        .await
-        .map_err(|err| format!("system proxy toggle task failed: {err}"))?
+        let server = self
+            .server
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
+        tokio::task::spawn_blocking(move || server.set_system_proxy_enabled(enabled))
+            .await
+            .map_err(|err| format!("system proxy toggle task failed: {err}"))?
     }
 
     pub async fn send_composed_request(
         &self,
         spec: ComposeRequestSpec,
     ) -> Result<ComposeResponseResult, String> {
-        let server = {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            guard
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| "proxy server is not running".to_string())?
-        };
+        let server = self
+            .server
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
         server.send_composed_request(spec).await
     }
 
     pub fn mcp_status(&self) -> Result<McpServerStatus, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(ProxyServer::mcp_status)
             .ok_or_else(|| "proxy server is not running".to_string())
     }
 
     pub fn clear_mcp_mocks(&self) -> Result<RulesSnapshot, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        let server = guard
+        let server = self
+            .server
             .as_deref()
             .ok_or_else(|| "proxy server is not running".to_string())?;
         let (_removed, snapshot) = server.clear_mcp_mocks();
@@ -334,20 +313,17 @@ impl AppState {
     }
 
     pub async fn setup_simulator(&self, platform: String) -> Result<String, String> {
-        let (ca_pem_path, proxy_port) = {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            let server = guard
-                .as_deref()
-                .ok_or_else(|| "proxy server is not running".to_string())?;
-            let ca_pem_path = server.ca().cert_pem_path().to_path_buf();
-            let proxy_port = server
-                .discovery()
-                .proxy_ipv4
-                .rsplit_once(':')
-                .and_then(|(_, p)| p.parse::<u16>().ok())
-                .unwrap_or(DEFAULT_PROXY_PORT);
-            (ca_pem_path, proxy_port)
-        };
+        let server = self
+            .server
+            .as_deref()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
+        let ca_pem_path = server.ca().cert_pem_path().to_path_buf();
+        let proxy_port = server
+            .discovery()
+            .proxy_ipv4
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(DEFAULT_PROXY_PORT);
 
         let normalized = platform.trim().to_ascii_lowercase();
         tokio::task::spawn_blocking(move || match normalized.as_str() {
@@ -363,8 +339,7 @@ impl AppState {
     }
 
     pub fn breakpoints_snapshot(&self) -> Result<BreakpointsSnapshot, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(ProxyServer::breakpoints_snapshot)
             .ok_or_else(|| "proxy server is not running".to_string())
@@ -374,8 +349,7 @@ impl AppState {
         &self,
         settings: UpdateBreakpointSettingsRequest,
     ) -> Result<BreakpointsSnapshot, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(|server| server.update_breakpoint_settings(settings))
             .ok_or_else(|| "proxy server is not running".to_string())
@@ -386,8 +360,8 @@ impl AppState {
         breakpoint_id: &str,
         resolution: BreakpointResolution,
     ) -> Result<BreakpointsSnapshot, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        let server = guard
+        let server = self
+            .server
             .as_deref()
             .ok_or_else(|| "proxy server is not running".to_string())?;
         server
@@ -396,8 +370,8 @@ impl AppState {
     }
 
     pub fn resume_all_breakpoints(&self, action: &str) -> Result<BreakpointsSnapshot, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        let server = guard
+        let server = self
+            .server
             .as_deref()
             .ok_or_else(|| "proxy server is not running".to_string())?;
         server
@@ -420,8 +394,7 @@ impl AppState {
     }
 
     pub fn throttle_profile(&self) -> Result<ThrottleProfile, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(ProxyServer::throttle_profile)
             .ok_or_else(|| "proxy server is not running".to_string())
@@ -431,8 +404,8 @@ impl AppState {
         &self,
         profile: ThrottleProfile,
     ) -> Result<ThrottleProfile, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        let server = guard
+        let server = self
+            .server
             .as_deref()
             .ok_or_else(|| "proxy server is not running".to_string())?;
         server.set_throttle_profile(profile).map_err(str::to_string)
@@ -443,28 +416,28 @@ impl AppState {
         flow_id: u64,
         target: CodegenTarget,
     ) -> Result<String, String> {
-        let detail = self
+        let meta = self
             .store
-            .get_detail(flow_id)
+            .get_summary_and_headers(flow_id)
             .map_err(|err| err.to_string())?;
         let url = format_flow_display_url(
-            detail.summary.kind,
-            &detail.summary.scheme,
-            &detail.summary.host,
-            detail.summary.port,
-            &detail.summary.path,
+            meta.summary.kind,
+            &meta.summary.scheme,
+            &meta.summary.host,
+            meta.summary.port,
+            &meta.summary.path,
         );
         let body_utf8 = match self
             .store
             .read_body_bytes_decoded(flow_id, BodyPart::Request, true)
         {
             Ok(bytes) if !bytes.is_empty() => String::from_utf8(bytes).ok(),
-            _ => detail.request_body.preview_utf8,
+            _ => None,
         };
         let snapshot = RequestSnapshot {
-            method: detail.summary.method,
+            method: meta.summary.method,
             url,
-            headers: detail.request_headers,
+            headers: meta.request_headers,
             body_utf8,
         };
         Ok(generate_request_code(target, &snapshot))
@@ -481,27 +454,24 @@ impl AppState {
     }
 
     pub async fn test_script(&self, req: ScriptTestRequest) -> Result<ScriptTestResponse, String> {
-        let server = {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            guard
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| "proxy server is not running".to_string())?
-        };
+        let server = self
+            .server
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
         Ok(server.test_script(req).await)
     }
 
     pub fn script_logs(&self) -> Result<Vec<ScriptConsoleEntry>, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(ProxyServer::script_logs)
             .ok_or_else(|| "proxy server is not running".to_string())
     }
 
     pub fn clear_script_logs(&self) -> Result<(), String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        let server = guard
+        let server = self
+            .server
             .as_deref()
             .ok_or_else(|| "proxy server is not running".to_string())?;
         server.clear_script_logs();
@@ -523,13 +493,12 @@ impl AppState {
     }
 
     pub async fn export_session_base64(&self) -> Result<String, String> {
-        let (rules, pinned_hosts) = {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            let server = guard
-                .as_deref()
-                .ok_or_else(|| "proxy server is not running".to_string())?;
-            (server.rules_snapshot().rules, server.pinned_hosts())
-        };
+        let server = self
+            .server
+            .as_deref()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
+        let rules = server.rules_snapshot().rules;
+        let pinned_hosts = server.pinned_hosts();
         let store = Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || {
             let har_doc = flow_store::export_har_document(&store, None)?;
@@ -542,13 +511,11 @@ impl AppState {
     }
 
     pub async fn import_session_base64(&self, archive_base64: String) -> Result<usize, String> {
-        let server = {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            guard
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| "proxy server is not running".to_string())?
-        };
+        let server = self
+            .server
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
         let store = Arc::clone(&self.store);
         tokio::task::spawn_blocking(move || {
             let trimmed = archive_base64.trim();
@@ -583,8 +550,7 @@ impl AppState {
     }
 
     pub fn mobile_portal_status(&self) -> Result<MobilePortalStatus, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(ProxyServer::mobile_status)
             .ok_or_else(|| "proxy server is not running".to_string())
@@ -594,19 +560,16 @@ impl AppState {
         &self,
         allow_remote_clients: bool,
     ) -> Result<MobilePortalStatus, String> {
-        let server = {
-            let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-            guard
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| "proxy server is not running".to_string())?
-        };
+        let server = self
+            .server
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| "proxy server is not running".to_string())?;
         server.set_mobile_allow_remote(allow_remote_clients).await
     }
 
     pub fn terminal_env_bundle(&self) -> Result<TerminalEnvBundle, String> {
-        let guard = self.server.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
+        self.server
             .as_deref()
             .map(ProxyServer::terminal_env_bundle)
             .ok_or_else(|| "proxy server is not running".to_string())
@@ -614,31 +577,33 @@ impl AppState {
 }
 
 fn build_desktop_diff_side(store: &FlowStore, flow_id: u64) -> Result<FlowDiffSide, String> {
-    let detail = store.get_detail(flow_id).map_err(|err| err.to_string())?;
+    let meta = store
+        .get_summary_and_headers(flow_id)
+        .map_err(|err| err.to_string())?;
     let url = format_flow_display_url(
-        detail.summary.kind,
-        &detail.summary.scheme,
-        &detail.summary.host,
-        detail.summary.port,
-        &detail.summary.path,
+        meta.summary.kind,
+        &meta.summary.scheme,
+        &meta.summary.host,
+        meta.summary.port,
+        &meta.summary.path,
     );
     let request_body_utf8 = match store.read_body_bytes_decoded(flow_id, BodyPart::Request, true) {
         Ok(bytes) if !bytes.is_empty() => String::from_utf8(bytes).ok(),
-        _ => detail.request_body.preview_utf8,
+        _ => None,
     };
     let response_body_utf8 = match store.read_body_bytes_decoded(flow_id, BodyPart::Response, true)
     {
         Ok(bytes) if !bytes.is_empty() => String::from_utf8(bytes).ok(),
-        _ => detail.response_body.preview_utf8,
+        _ => None,
     };
     Ok(FlowDiffSide {
-        flow_id: detail.summary.id,
-        method: detail.summary.method,
+        flow_id: meta.summary.id,
+        method: meta.summary.method,
         url,
-        status_code: detail.summary.status_code,
-        duration_ms: detail.summary.duration_ms,
-        request_headers: detail.request_headers,
-        response_headers: detail.response_headers,
+        status_code: meta.summary.status_code,
+        duration_ms: meta.summary.duration_ms,
+        request_headers: meta.request_headers,
+        response_headers: meta.response_headers,
         request_body_utf8,
         response_body_utf8,
     })
@@ -805,37 +770,55 @@ fn get_engine_info() -> EngineInfo {
 }
 
 #[tauri::command]
-fn get_proxy_status(state: State<'_, AppState>) -> ProxyStatus {
-    state.proxy_status()
+async fn get_proxy_status(state: State<'_, AppState>) -> Result<ProxyStatus, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.proxy_status())
+        .await
+        .map_err(|err| format!("proxy status task failed: {err}"))
 }
 
 #[tauri::command]
-fn poll_flows_delta(
+async fn poll_flows_delta(
     state: State<'_, AppState>,
     since_seq: u64,
     limit: Option<usize>,
-) -> FlowsDeltaResponse {
-    state.poll_flows_delta(since_seq, limit)
+) -> Result<FlowsDeltaResponse, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.poll_flows_delta(since_seq, limit))
+        .await
+        .map_err(|err| format!("poll flows delta task failed: {err}"))
 }
 
 #[tauri::command]
-fn get_flow_detail(state: State<'_, AppState>, flow_id: u64) -> Option<FlowDetail> {
-    state.flow_detail(flow_id)
+async fn get_flow_detail(state: State<'_, AppState>, flow_id: u64) -> Result<Option<FlowDetail>, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.flow_detail(flow_id))
+        .await
+        .map_err(|err| format!("flow detail task failed: {err}"))
 }
 
 #[tauri::command]
-fn clear_flows(state: State<'_, AppState>) {
-    state.clear_flows();
+async fn clear_flows(state: State<'_, AppState>) -> Result<(), String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.clear_flows())
+        .await
+        .map_err(|err| format!("clear flows task failed: {err}"))
 }
 
 #[tauri::command]
-fn set_capture_paused(state: State<'_, AppState>, paused: bool) -> ProxyStatus {
-    state.set_capture_paused(paused)
+async fn set_capture_paused(state: State<'_, AppState>, paused: bool) -> Result<ProxyStatus, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.set_capture_paused(paused))
+        .await
+        .map_err(|err| format!("set capture paused task failed: {err}"))
 }
 
 #[tauri::command]
-fn get_ca_cert_status(state: State<'_, AppState>) -> Result<CaCertStatus, String> {
-    state.ca_cert_status()
+async fn get_ca_cert_status(state: State<'_, AppState>) -> Result<CaCertStatus, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.ca_cert_status())
+        .await
+        .map_err(|err| format!("ca cert status task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -844,32 +827,46 @@ async fn install_ca_cert(state: State<'_, AppState>) -> Result<CaCertStatus, Str
 }
 
 #[tauri::command]
-fn export_ca_cert_pem(state: State<'_, AppState>) -> Result<String, String> {
+async fn export_ca_cert_pem(state: State<'_, AppState>) -> Result<String, String> {
     state.export_ca_cert_pem()
 }
 
 #[tauri::command]
-fn get_rules_snapshot(state: State<'_, AppState>) -> RulesSnapshot {
-    state.rules_snapshot()
+async fn get_rules_snapshot(state: State<'_, AppState>) -> Result<RulesSnapshot, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.rules_snapshot())
+        .await
+        .map_err(|err| format!("rules snapshot task failed: {err}"))
 }
 
 #[tauri::command]
-fn upsert_rule(state: State<'_, AppState>, rule: RuleEntry) -> Result<RulesSnapshot, String> {
-    state.upsert_rule(rule)
+async fn upsert_rule(state: State<'_, AppState>, rule: RuleEntry) -> Result<RulesSnapshot, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.upsert_rule(rule))
+        .await
+        .map_err(|err| format!("upsert rule task failed: {err}"))?
 }
 
 #[tauri::command]
-fn delete_rule(state: State<'_, AppState>, rule_id: String) -> RulesSnapshot {
-    state.delete_rule(&rule_id)
+async fn delete_rule(state: State<'_, AppState>, rule_id: String) -> Result<RulesSnapshot, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.delete_rule(&rule_id))
+        .await
+        .map_err(|err| format!("delete rule task failed: {err}"))
 }
 
 #[tauri::command]
-fn update_ssl_settings(
+async fn update_ssl_settings(
     state: State<'_, AppState>,
     ssl_proxying_enabled: Option<bool>,
     honor_system_bypass: Option<bool>,
-) -> RulesSnapshot {
-    state.update_ssl_settings(ssl_proxying_enabled, honor_system_bypass)
+) -> Result<RulesSnapshot, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        app.update_ssl_settings(ssl_proxying_enabled, honor_system_bypass)
+    })
+    .await
+    .map_err(|err| format!("update ssl settings task failed: {err}"))
 }
 
 #[tauri::command]
@@ -881,17 +878,23 @@ async fn query_flows(
 }
 
 #[tauri::command]
-fn get_pins(state: State<'_, AppState>) -> PinsSnapshot {
-    state.pins_snapshot()
+async fn get_pins(state: State<'_, AppState>) -> Result<PinsSnapshot, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.pins_snapshot())
+        .await
+        .map_err(|err| format!("get pins task failed: {err}"))
 }
 
 #[tauri::command]
-fn toggle_pin(
+async fn toggle_pin(
     state: State<'_, AppState>,
     host: String,
     pinned: Option<bool>,
 ) -> Result<PinsSnapshot, String> {
-    state.toggle_pin(&host, pinned)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.toggle_pin(&host, pinned))
+        .await
+        .map_err(|err| format!("toggle pin task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -916,13 +919,19 @@ async fn send_composed_request(
 }
 
 #[tauri::command]
-fn get_mcp_status(state: State<'_, AppState>) -> Result<McpServerStatus, String> {
-    state.mcp_status()
+async fn get_mcp_status(state: State<'_, AppState>) -> Result<McpServerStatus, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.mcp_status())
+        .await
+        .map_err(|err| format!("mcp status task failed: {err}"))?
 }
 
 #[tauri::command]
-fn clear_mcp_mocks(state: State<'_, AppState>) -> Result<RulesSnapshot, String> {
-    state.clear_mcp_mocks()
+async fn clear_mcp_mocks(state: State<'_, AppState>) -> Result<RulesSnapshot, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.clear_mcp_mocks())
+        .await
+        .map_err(|err| format!("clear mcp mocks task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -936,74 +945,103 @@ async fn setup_simulator(state: State<'_, AppState>, platform: String) -> Result
 }
 
 #[tauri::command]
-fn get_breakpoints_snapshot(state: State<'_, AppState>) -> Result<BreakpointsSnapshot, String> {
-    state.breakpoints_snapshot()
+async fn get_breakpoints_snapshot(
+    state: State<'_, AppState>,
+) -> Result<BreakpointsSnapshot, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.breakpoints_snapshot())
+        .await
+        .map_err(|err| format!("breakpoints snapshot task failed: {err}"))?
 }
 
 #[tauri::command]
-fn update_breakpoint_settings(
+async fn update_breakpoint_settings(
     state: State<'_, AppState>,
     settings: UpdateBreakpointSettingsRequest,
 ) -> Result<BreakpointsSnapshot, String> {
-    state.update_breakpoint_settings(settings)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.update_breakpoint_settings(settings))
+        .await
+        .map_err(|err| format!("update breakpoint settings task failed: {err}"))?
 }
 
 #[tauri::command]
-fn resolve_breakpoint(
+async fn resolve_breakpoint(
     state: State<'_, AppState>,
     breakpoint_id: String,
     resolution: BreakpointResolution,
 ) -> Result<BreakpointsSnapshot, String> {
-    state.resolve_breakpoint(&breakpoint_id, resolution)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.resolve_breakpoint(&breakpoint_id, resolution))
+        .await
+        .map_err(|err| format!("resolve breakpoint task failed: {err}"))?
 }
 
 #[tauri::command]
-fn resume_all_breakpoints(
+async fn resume_all_breakpoints(
     state: State<'_, AppState>,
     action: String,
 ) -> Result<BreakpointsSnapshot, String> {
-    state.resume_all_breakpoints(&action)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.resume_all_breakpoints(&action))
+        .await
+        .map_err(|err| format!("resume all breakpoints task failed: {err}"))?
 }
 
 #[tauri::command]
-fn get_stream_frames(
+async fn get_stream_frames(
     state: State<'_, AppState>,
     flow_id: u64,
     since_seq: Option<u32>,
     limit: Option<usize>,
 ) -> Result<StreamFramesResponse, String> {
-    state.stream_frames(flow_id, since_seq, limit)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.stream_frames(flow_id, since_seq, limit))
+        .await
+        .map_err(|err| format!("stream frames task failed: {err}"))?
 }
 
 #[tauri::command]
-fn get_throttle_profile(state: State<'_, AppState>) -> Result<ThrottleProfile, String> {
-    state.throttle_profile()
+async fn get_throttle_profile(state: State<'_, AppState>) -> Result<ThrottleProfile, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.throttle_profile())
+        .await
+        .map_err(|err| format!("throttle profile task failed: {err}"))?
 }
 
 #[tauri::command]
-fn set_throttle_profile(
+async fn set_throttle_profile(
     state: State<'_, AppState>,
     profile: ThrottleProfile,
 ) -> Result<ThrottleProfile, String> {
-    state.set_throttle_profile(profile)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.set_throttle_profile(profile))
+        .await
+        .map_err(|err| format!("set throttle profile task failed: {err}"))?
 }
 
 #[tauri::command]
-fn generate_flow_code(
+async fn generate_flow_code(
     state: State<'_, AppState>,
     flow_id: u64,
     target: CodegenTarget,
 ) -> Result<String, String> {
-    state.generate_flow_code(flow_id, target)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.generate_flow_code(flow_id, target))
+        .await
+        .map_err(|err| format!("generate flow code task failed: {err}"))?
 }
 
 #[tauri::command]
-fn diff_flows(
+async fn diff_flows(
     state: State<'_, AppState>,
     left_flow_id: u64,
     right_flow_id: u64,
 ) -> Result<FlowDiffReport, String> {
-    state.diff_flows(left_flow_id, right_flow_id)
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.diff_flows(left_flow_id, right_flow_id))
+        .await
+        .map_err(|err| format!("diff flows task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -1015,13 +1053,19 @@ async fn test_script(
 }
 
 #[tauri::command]
-fn get_script_logs(state: State<'_, AppState>) -> Result<Vec<ScriptConsoleEntry>, String> {
-    state.script_logs()
+async fn get_script_logs(state: State<'_, AppState>) -> Result<Vec<ScriptConsoleEntry>, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.script_logs())
+        .await
+        .map_err(|err| format!("script logs task failed: {err}"))?
 }
 
 #[tauri::command]
-fn clear_script_logs(state: State<'_, AppState>) -> Result<(), String> {
-    state.clear_script_logs()
+async fn clear_script_logs(state: State<'_, AppState>) -> Result<(), String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.clear_script_logs())
+        .await
+        .map_err(|err| format!("clear script logs task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -1048,8 +1092,13 @@ async fn import_session_base64(
 }
 
 #[tauri::command]
-fn get_mobile_portal_status(state: State<'_, AppState>) -> Result<MobilePortalStatus, String> {
-    state.mobile_portal_status()
+async fn get_mobile_portal_status(
+    state: State<'_, AppState>,
+) -> Result<MobilePortalStatus, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.mobile_portal_status())
+        .await
+        .map_err(|err| format!("mobile portal status task failed: {err}"))?
 }
 
 #[tauri::command]
@@ -1061,8 +1110,13 @@ async fn set_mobile_allow_remote(
 }
 
 #[tauri::command]
-fn get_terminal_env_bundle(state: State<'_, AppState>) -> Result<TerminalEnvBundle, String> {
-    state.terminal_env_bundle()
+async fn get_terminal_env_bundle(
+    state: State<'_, AppState>,
+) -> Result<TerminalEnvBundle, String> {
+    let app = state.inner().clone();
+    tokio::task::spawn_blocking(move || app.terminal_env_bundle())
+        .await
+        .map_err(|err| format!("terminal env bundle task failed: {err}"))?
 }
 
 /// Parse `watchdog --journal <path> [--mock-state-file <path>]` CLI arguments.
@@ -1413,14 +1467,22 @@ pub fn run() {
             app.manage(state);
             Ok(())
         })
-        .register_uri_scheme_protocol("netpanebody", |ctx, request: Request<Vec<u8>>| {
-            let store = ctx.app_handle().state::<AppState>().store();
-            let origin = request
-                .headers()
-                .get(header::ORIGIN)
-                .and_then(|v| v.to_str().ok());
-            build_netpanebody_response(&store, request.uri(), origin)
-        })
+        .register_asynchronous_uri_scheme_protocol(
+            "netpanebody",
+            |ctx, request: Request<Vec<u8>>, responder| {
+                let store = ctx.app_handle().state::<AppState>().store();
+                let uri = request.uri().clone();
+                let origin = request
+                    .headers()
+                    .get(header::ORIGIN)
+                    .and_then(|v| v.to_str().ok())
+                    .map(ToOwned::to_owned);
+                tauri::async_runtime::spawn_blocking(move || {
+                    let resp = build_netpanebody_response(&store, &uri, origin.as_deref());
+                    responder.respond(resp);
+                });
+            },
+        )
         .invoke_handler(tauri::generate_handler![
             get_engine_info,
             get_proxy_status,

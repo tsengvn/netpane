@@ -103,7 +103,12 @@ body,
   border-radius: 999px;
 }
 
-*:hover::-webkit-scrollbar-thumb {
+.flow-viewport:hover::-webkit-scrollbar-thumb,
+.sidebar-scroll:hover::-webkit-scrollbar-thumb,
+.inspector-panel-scroll:hover::-webkit-scrollbar-thumb,
+.json-tree-scroll:hover::-webkit-scrollbar-thumb,
+.modal-body:hover::-webkit-scrollbar-thumb,
+.drawer-body:hover::-webkit-scrollbar-thumb {
   background: rgba(28, 41, 60, 0.28);
 }
 
@@ -3999,7 +4004,7 @@ body,
   background: rgba(245, 158, 11, 0.22);
   color: #fef3c7;
   font-weight: 600;
-  animation: bpPulseRing 1.6s ease-in-out infinite;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.35);
 }
 
 .btn-breakpoints-paused:hover {
@@ -5735,7 +5740,7 @@ body,
 
 /* Thin scrollbars on Dark Sidebar */
 .sidebar-e1:hover::-webkit-scrollbar-thumb,
-.sidebar-e1 *:hover::-webkit-scrollbar-thumb {
+.sidebar-e1 .sidebar-scroll:hover::-webkit-scrollbar-thumb {
   background: rgba(251, 251, 249, 0.28);
 }
 
@@ -6963,7 +6968,8 @@ select:hover:not(:disabled),
 
 .flow-grid-header,
 .flow-grid-row {
-  grid-template-columns:
+  grid-template-columns: var(
+    --flow-grid-columns,
     44px
     66px
     58px
@@ -6972,7 +6978,8 @@ select:hover:not(:disabled),
     minmax(220px, 2.2fr)
     56px
     64px
-    60px;
+    60px
+  );
 }
 
 .flow-col-path > .truncate {
@@ -7014,13 +7021,19 @@ select:hover:not(:disabled),
   position: relative;
   outline: none;
   background: #FFFFFF;
-  contain: size layout paint;
 }
 
-.flow-grid-row {
+.flow-virtual-window {
   position: absolute;
   top: 0;
   left: 0;
+  width: 100%;
+  will-change: transform;
+}
+
+.flow-grid-row {
+  position: relative;
+  width: 100%;
   height: 34px;
   font-size: 12.5px;
   background: #FFFFFF;
@@ -7028,7 +7041,6 @@ select:hover:not(:disabled),
   border-bottom: 1.5px solid #CBD2DC;
   box-shadow: none;
   transition: none;
-  contain: layout paint style;
   cursor: pointer;
 }
 
@@ -7410,7 +7422,6 @@ select:hover:not(:disabled),
 .json-tree-scroll,
 .body-code,
 .code-viewer {
-  contain: content;
   background: #FFFFFF;
   color: #1C293C;
 }
@@ -7852,4 +7863,208 @@ select:hover:not(:disabled),
   .toolbar-har-label {
     display: none;
   }
+}
+
+/* ============================================================================
+ * Context Menus (Flow Row Actions & Custom Column Picker) + Sidebar Footer
+ * ============================================================================ */
+
+.context-menu {
+  position: fixed;
+  z-index: 1200;
+  min-width: 224px;
+  max-width: 280px;
+  background: #FFFFFF;
+  color: #1C293C;
+  border: 2px solid #1C293C;
+  border-radius: 8px;
+  box-shadow: 4px 4px 0px #1C293C;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+}
+
+.context-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1.5px solid #E2E8F0;
+  font-size: 11px;
+  font-weight: 800;
+  color: #4A5970;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.context-menu-section-label {
+  padding: 5px 8px 2px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #64748B;
+}
+
+.context-menu-scroll {
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.context-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1.5px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #1C293C;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-menu-item:hover:not(:disabled) {
+  background: #ECE9FE;
+  border-color: #1C293C;
+}
+
+.context-menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.context-menu-item-danger {
+  color: #B91C1C;
+}
+
+.context-menu-item-danger:hover:not(:disabled) {
+  background: #FEE2E2;
+  border-color: #B91C1C;
+}
+
+.context-menu-check {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1.5px solid #1C293C;
+  background: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #FFFFFF;
+}
+
+.context-menu-check-on {
+  background: #432DD7;
+  border-color: #432DD7;
+}
+
+.context-menu-tag {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #EFECE3;
+  color: #4A5970;
+}
+
+.context-menu-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1.5px solid #1C293C;
+  border-radius: 4px;
+  background: #FBFBF9;
+  color: #1C293C;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.context-menu-reset-btn:hover {
+  background: #FFF7CC;
+}
+
+.flow-col-client,
+.flow-col-started,
+.flow-col-port,
+.flow-col-rule,
+.flow-col-source {
+  color: #4A5970;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.flow-col-port {
+  justify-content: flex-end;
+}
+
+.flow-col-muted {
+  color: #94A3B8;
+}
+
+.sidebar-show-more-btn {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1.5px dashed rgba(251, 251, 249, 0.25);
+  border-radius: 6px;
+  background: transparent;
+  color: #CBD5E1;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: center;
+}
+
+.sidebar-show-more-btn:hover {
+  background: rgba(251, 251, 249, 0.08);
+  color: #FBFBF9;
+}
+
+.sidebar-footer {
+  position: relative;
+  padding: 8px 10px 10px;
+  border-top: 1.5px solid rgba(251, 251, 249, 0.14);
+  flex-shrink: 0;
+}
+
+.sidebar-footer-btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.sidebar-footer-chevron {
+  margin-left: auto;
+  transform: rotate(180deg);
+}
+
+.sidebar-footer-menu {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% + 4px);
+  top: auto;
+  z-index: 900;
+  min-width: 196px;
+}
+
+.hex-load-more {
+  padding: 8px 0 4px;
+  display: flex;
+  justify-content: center;
 }

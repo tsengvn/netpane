@@ -161,6 +161,8 @@ struct ColumnarFlows {
     base_id: FlowId,
     next_id: FlowId,
     current_seq: u64,
+    seq_log_base: u64,
+    seq_log: VecDeque<(u64, FlowId)>,
     max_flows: usize,
     hosts: HostInterner,
 
@@ -204,6 +206,8 @@ impl ColumnarFlows {
             base_id: 1,
             next_id: 1,
             current_seq: 0,
+            seq_log_base: 0,
+            seq_log: VecDeque::with_capacity(cap.saturating_mul(2)),
             max_flows: max_flows.max(1),
             hosts: HostInterner::default(),
             ids: VecDeque::with_capacity(cap),
@@ -254,6 +258,30 @@ impl ColumnarFlows {
     fn bump_seq(&mut self) -> u64 {
         self.current_seq = self.current_seq.saturating_add(1);
         self.current_seq
+    }
+
+    fn bump_seq_for(&mut self, id: FlowId) -> u64 {
+        let seq = self.bump_seq();
+        let max_log = self.max_flows.saturating_mul(2).max(256);
+        while self.seq_log.len() >= max_log {
+            if let Some((evicted_seq, _)) = self.seq_log.pop_front() {
+                self.seq_log_base = self.seq_log_base.max(evicted_seq);
+            }
+        }
+        self.seq_log.push_back((seq, id));
+        seq
+    }
+
+    fn touch_at(&mut self, idx: usize) -> u64 {
+        if let Some(&id) = self.ids.get(idx) {
+            let seq = self.bump_seq_for(id);
+            if let Some(slot) = self.updated_seqs.get_mut(idx) {
+                *slot = seq;
+            }
+            seq
+        } else {
+            self.bump_seq()
+        }
     }
 
     fn evict_if_full(&mut self) {
@@ -362,9 +390,19 @@ impl ColumnarFlows {
         self.details.clear();
         self.frames_by_flow.clear();
         self.hosts.clear();
+        self.seq_log.clear();
         self.base_id = self.next_id;
-        let _ = self.bump_seq();
+        let seq = self.bump_seq();
+        self.seq_log_base = seq;
     }
+}
+
+/// Lightweight flow metadata + headers returned without reading or decompressing body blobs.
+#[derive(Debug, Clone)]
+pub struct FlowSummaryAndHeaders {
+    pub summary: FlowRowSummary,
+    pub request_headers: Vec<(String, String)>,
+    pub response_headers: Vec<(String, String)>,
 }
 
 /// Struct-of-Arrays (SoA) columnar flow store backed by a single append-only blob arena file.
@@ -425,7 +463,7 @@ impl FlowStore {
         if guard.ids.is_empty() {
             guard.base_id = id;
         }
-        let seq = guard.bump_seq();
+        let seq = guard.bump_seq_for(id);
         let host_id = guard.hosts.intern(&input.host);
 
         guard.ids.push_back(id);
@@ -484,10 +522,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return false;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.status_codes.get_mut(idx) {
             *slot = Some(status_code);
         }
@@ -516,10 +551,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return false;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if guard.kinds.get(idx).copied() == Some(FlowKind::ConnectTunnel) {
             let host_id = guard.hosts.intern(&sni);
             if let Some(slot) = guard.host_ids.get_mut(idx) {
@@ -544,10 +576,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return false;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.http_versions.get_mut(idx) {
             *slot = http_version;
         }
@@ -566,10 +595,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return false;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.passthrough_reasons.get_mut(idx) {
             *slot = Some(reason);
         }
@@ -588,10 +614,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return false;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.matched_rule_ids.get_mut(idx) {
             *slot = matched_rule_id;
         }
@@ -616,10 +639,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return false;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.sources.get_mut(idx) {
             *slot = source;
         }
@@ -638,10 +658,7 @@ impl FlowStore {
     ) -> Option<FlowRowSummary> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let idx = guard.index_of(id)?;
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.stream_kinds.get_mut(idx) {
             *slot = Some(stream_kind.into());
         }
@@ -672,10 +689,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return false;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if req_bytes_delta > 0
             && let Some(slot) = guard.req_body_bytes.get_mut(idx)
         {
@@ -895,10 +909,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return;
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(detail) = guard.details.get_mut(idx) {
             match part {
                 BodyPart::Request => detail.request_trailers.extend(trailers),
@@ -926,10 +937,7 @@ impl FlowStore {
     pub fn set_flow_state(&self, id: FlowId, state: FlowState) -> Option<FlowRowSummary> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let idx = guard.index_of(id)?;
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.states.get_mut(idx) {
             *slot = state;
         }
@@ -960,10 +968,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return Ok(false);
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
 
         let mut record = BodyRecord {
             spans: Vec::new(),
@@ -1032,10 +1037,7 @@ impl FlowStore {
         let Some(idx) = guard.index_of(id) else {
             return Ok(None);
         };
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         let host_id = guard.hosts.intern(&host);
         let host_or_scheme_changed = guard
             .host_ids
@@ -1104,10 +1106,7 @@ impl FlowStore {
     ) -> Option<FlowRowSummary> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let idx = guard.index_of(id)?;
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.states.get_mut(idx) {
             *slot = FlowState::Aborted;
         }
@@ -1149,10 +1148,7 @@ impl FlowStore {
     ) -> Option<FlowRowSummary> {
         let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
         let idx = guard.index_of(id)?;
-        let seq = guard.bump_seq();
-        if let Some(slot) = guard.updated_seqs.get_mut(idx) {
-            *slot = seq;
-        }
+        let _ = guard.touch_at(idx);
         if let Some(slot) = guard.states.get_mut(idx) {
             *slot = if failed {
                 FlowState::Failed
@@ -1190,6 +1186,22 @@ impl FlowStore {
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         let idx = guard.index_of(id).ok_or(FlowStoreError::NotFound(id))?;
         guard.summary_at(idx).ok_or(FlowStoreError::NotFound(id))
+    }
+
+    /// Return summary and request/response headers without reading or decompressing body blobs.
+    pub fn get_summary_and_headers(
+        &self,
+        id: FlowId,
+    ) -> Result<FlowSummaryAndHeaders, FlowStoreError> {
+        let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
+        let idx = guard.index_of(id).ok_or(FlowStoreError::NotFound(id))?;
+        let summary = guard.summary_at(idx).ok_or(FlowStoreError::NotFound(id))?;
+        let detail = guard.details.get(idx).ok_or(FlowStoreError::NotFound(id))?;
+        Ok(FlowSummaryAndHeaders {
+            summary,
+            request_headers: detail.request_headers.clone(),
+            response_headers: detail.response_headers.clone(),
+        })
     }
 
     pub fn get_detail(&self, id: FlowId) -> Result<FlowDetail, FlowStoreError> {
@@ -1520,7 +1532,7 @@ impl FlowStore {
 
                 if summary_hit {
                     fast_total_matched += 1;
-                    if (query.search_bodies || fast_matched.len() < limit_cap)
+                    if fast_matched.len() < limit_cap
                         && let Some(summary) = guard.summary_at(idx)
                     {
                         fast_matched.push(summary);
@@ -1533,7 +1545,7 @@ impl FlowStore {
                     && headers_match(&compiled_search, detail)
                 {
                     fast_total_matched += 1;
-                    if (query.search_bodies || fast_matched.len() < limit_cap)
+                    if fast_matched.len() < limit_cap
                         && let Some(summary) = guard.summary_at(idx)
                     {
                         fast_matched.push(summary);
@@ -1633,22 +1645,57 @@ impl FlowStore {
     }
 
     /// Return newly created or updated flow summaries whose `updated_seq > since_seq`.
+    ///
+    /// Runs in O(1) when idle (`since_seq >= current_seq`) and O(log M + delta) when `since_seq`
+    /// falls within the bounded sequence log window, avoiding O(N) full-store scans at 100k flows.
     #[must_use]
     pub fn list_delta(&self, since_seq: u64, limit: usize) -> FlowListPage {
         let guard = self.inner.read().unwrap_or_else(PoisonError::into_inner);
         let total = guard.ids.len();
         let cap = limit.max(1);
 
-        let mut matching: Vec<(u64, usize)> = guard
-            .updated_seqs
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &seq)| (seq > since_seq).then_some((seq, idx)))
-            .collect();
-        matching.sort_unstable_by_key(|&(seq, _)| seq);
+        // O(1) idle short-circuit: nothing created, updated, or cleared since `since_seq`.
+        if since_seq >= guard.current_seq {
+            return FlowListPage {
+                flows: Vec::new(),
+                next_seq: guard.current_seq.max(since_seq),
+                next_since_id: guard.ids.back().copied().unwrap_or(0),
+                total,
+            };
+        }
 
-        let truncated = matching.len() > cap;
-        matching.truncate(cap);
+        let mut matching: Vec<(u64, usize)> = Vec::new();
+        let mut truncated = false;
+
+        if since_seq >= guard.seq_log_base {
+            // O(log M + delta) indexed path using the monotonically ordered sequence log.
+            let start = guard.seq_log.partition_point(|&(seq, _)| seq <= since_seq);
+            for i in start..guard.seq_log.len() {
+                let (seq, id) = guard.seq_log[i];
+                let Some(idx) = guard.index_of(id) else {
+                    continue;
+                };
+                if guard.updated_seqs.get(idx).copied() != Some(seq) {
+                    continue;
+                }
+                if matching.len() >= cap {
+                    truncated = true;
+                    break;
+                }
+                matching.push((seq, idx));
+            }
+        } else {
+            // Fallback full scan when `since_seq` predates the sequence log window.
+            matching = guard
+                .updated_seqs
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, &seq)| (seq > since_seq).then_some((seq, idx)))
+                .collect();
+            matching.sort_unstable_by_key(|&(seq, _)| seq);
+            truncated = matching.len() > cap;
+            matching.truncate(cap);
+        }
 
         let mut flows = Vec::with_capacity(matching.len());
         let mut last_seq = since_seq;
@@ -1754,7 +1801,7 @@ impl FlowStore {
         if id >= guard.next_id {
             guard.next_id = id.saturating_add(1);
         }
-        let seq = guard.bump_seq();
+        let seq = guard.bump_seq_for(id);
         let (scheme, host, port, path) = parse_url_parts(&snapshot.url);
         let host_id = guard.hosts.intern(&host);
         let body_len = snapshot.body_utf8.as_ref().map_or(0, |b| b.len() as u64);
@@ -1840,9 +1887,18 @@ impl FlowSink for FlowStore {
 }
 
 fn headers_match(search: &CompiledSearch, detail: &FlowExtraDetail) -> bool {
-    let check_slice = |pairs: &[(String, String)]| -> bool {
+    let mut scratch = String::new();
+    let mut check_slice = |pairs: &[(String, String)]| -> bool {
         pairs.iter().any(|(k, v)| {
-            search.is_match(k) || search.is_match(v) || search.is_match(&format!("{k}: {v}"))
+            if search.is_match(k) || search.is_match(v) {
+                return true;
+            }
+            scratch.clear();
+            scratch.reserve(k.len() + 2 + v.len());
+            scratch.push_str(k);
+            scratch.push_str(": ");
+            scratch.push_str(v);
+            search.is_match(&scratch)
         })
     };
     check_slice(&detail.request_headers)
@@ -2634,6 +2690,59 @@ mod tests {
 
         store.clear();
         assert!(store.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn list_delta_indexed_seq_log_dedups_paginates_short_circuits_idle_and_survives_clear()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let store = FlowStore::with_config(StoreConfig {
+            max_flows: 8,
+            ..StoreConfig::default()
+        })?;
+
+        let id1 = store.create_flow(sample_input("a.test", "/1"));
+        let id2 = store.create_flow(sample_input("b.test", "/2"));
+        let id3 = store.create_flow(sample_input("c.test", "/3"));
+
+        // Update id1 AFTER id3 so id1 moves to the latest seq and must be deduplicated cleanly
+        store.set_response_head(
+            id1,
+            200,
+            Vec::new(),
+            Some("application/json".into()),
+            None,
+            None,
+            None,
+        );
+
+        let page1 = store.list_delta(0, 2);
+        assert_eq!(page1.total, 3);
+        assert_eq!(
+            page1.flows.iter().map(|f| f.id).collect::<Vec<_>>(),
+            vec![id2, id3]
+        );
+        assert!(page1.next_seq < store.current_seq());
+
+        let page2 = store.list_delta(page1.next_seq, 2);
+        assert_eq!(
+            page2.flows.iter().map(|f| f.id).collect::<Vec<_>>(),
+            vec![id1]
+        );
+        assert_eq!(page2.next_seq, store.current_seq());
+
+        // Idle short-circuit returns empty delta with accurate total & next_seq
+        let idle = store.list_delta(page2.next_seq, 100);
+        assert!(idle.flows.is_empty());
+        assert_eq!(idle.total, 3);
+        assert_eq!(idle.next_seq, page2.next_seq);
+
+        // Clear advances seq and reports total == 0
+        store.clear();
+        let after_clear = store.list_delta(page2.next_seq, 100);
+        assert!(after_clear.flows.is_empty());
+        assert_eq!(after_clear.total, 0);
+        assert!(after_clear.next_seq > page2.next_seq);
         Ok(())
     }
 }

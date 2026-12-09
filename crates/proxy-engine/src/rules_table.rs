@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
 use proxy_domain::{
-    BUILTIN_SSL_BYPASS_HOSTS, BlockMode, BreakpointMatchResult, RuleAction, RuleEntry,
+    BUILTIN_SSL_BYPASS_HOSTS, BlockMode, BreakpointMatchResult, RuleAction, RuleEntry, RuleSource,
     RulesSnapshot, ScriptRuleMatch, SslDecision, ThrottleProfile, TrafficDecision,
     evaluate_presorted_breakpoint_rules, evaluate_presorted_script_rules,
     evaluate_presorted_throttle_rules, evaluate_presorted_traffic_rules, evaluate_ssl_connect,
@@ -40,6 +40,7 @@ pub struct CompiledRuleTable {
     pub has_breakpoint_rules: bool,
     pub has_throttle_rules: bool,
     pub has_script_rules: bool,
+    pub active_mcp_mock_count: usize,
     enabled_rules: Vec<RuleEntry>,
 }
 
@@ -74,6 +75,10 @@ impl CompiledRuleTable {
                 } if intercept_request || intercept_response
             )
         });
+        let active_mcp_mock_count = enabled_rules
+            .iter()
+            .filter(|r| r.source == RuleSource::Mcp)
+            .count();
         Self {
             ssl_proxying_enabled,
             honor_system_bypass,
@@ -81,6 +86,7 @@ impl CompiledRuleTable {
             has_breakpoint_rules,
             has_throttle_rules,
             has_script_rules,
+            active_mcp_mock_count,
             enabled_rules,
         }
     }
@@ -356,6 +362,12 @@ impl RuleTableStore {
             )),
             write_lock: Mutex::new(()),
         }
+    }
+
+    /// Lock-free O(1) count of active MCP mock rules without cloning the full rule table.
+    #[must_use]
+    pub fn active_mcp_mock_count(&self) -> usize {
+        self.current.load().active_mcp_mock_count
     }
 
     /// Lock-free evaluation on a single host.

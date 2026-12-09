@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { defaultNetpaneClient, type NetpaneClient } from "../api/netpaneClient";
 import type {
   BreakpointResolution,
@@ -38,11 +38,36 @@ import { filterFlowsByQueryClientSide } from "../utils/flowFilters";
 import { extractClientIp, getFlowDomainHost } from "../utils/httpParsers";
 
 export const PINNED_DOMAINS_STORAGE_KEY = "netpane.pinnedDomains";
-export const DEFAULT_POLL_INTERVAL_MS = 33; // ~30Hz
+export const DEFAULT_POLL_INTERVAL_MS = 100; // 10Hz coalesced delta poll
 export const DEFAULT_POLL_LIMIT = 500;
 export const DEFAULT_QUERY_DEBOUNCE_MS = 150;
 export const DEFAULT_LIVE_QUERY_THROTTLE_MS = 600;
 export const MAX_CLIENT_FLOWS = 100_000;
+const STATUS_POLL_INTERVAL_MS = 2_500;
+const OS_STATUS_POLL_INTERVAL_MS = 15_000;
+const DETAIL_PENDING_THROTTLE_MS = 500;
+
+function jsonEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (a == null || b == null) return false;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+function stringSetsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 const DEFAULT_ENGINE_INFO: EngineInfo = {
   name: "netpane",
@@ -181,8 +206,11 @@ export class FlowLedger {
       }
     }
 
-    // Enforce bounded client-side ring cap matching Rust FlowStore (default 100,000)
-    if (this.flows.length > this.maxFlows) {
+    // Enforce bounded client-side ring cap matching Rust FlowStore (default 100,000).
+    // Uses amortized hysteresis compaction for large caps so steady-state 100k traffic
+    // stays O(delta) instead of copying 100k elements + rebuilding Map on every tick.
+    const slack = this.maxFlows >= 1_000 ? 4_096 : 0;
+    if (this.flows.length > this.maxFlows + slack) {
       const excess = this.flows.length - this.maxFlows;
       for (let i = 0; i < excess; i += 1) {
         const evicted = this.flows[i];
@@ -238,7 +266,7 @@ export class FlowLedger {
         isSecure: bucket.secureCount > 0,
       });
     });
-    list.sort((a, b) => b.count - a.count || a.host.localeCompare(b.host));
+    list.sort((a, b) => b.count - a.count || compareAscii(a.host, b.host));
     return list;
   }
 }
@@ -508,12 +536,16 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
   const ledgerRef = useRef<FlowLedger>(new FlowLedger());
   const clearGenRef = useRef(0);
   const pollInFlightRef = useRef(false);
-  const statusTickRef = useRef(0);
+  const lastStatusPollAtRef = useRef<number>(Date.now());
+  const lastOsStatusPollAtRef = useRef<number>(Date.now());
   const pinMutationGenRef = useRef(0);
   const queryReqIdRef = useRef(0);
   const queryInFlightRef = useRef(false);
   const lastQueryRunAtRef = useRef(0);
   const liveRefreshTimerRef = useRef<number | null>(null);
+  const lastDetailFetchAtRef = useRef(0);
+  const lastDetailKeyRef = useRef<string>("");
+  const detailThrottleTimerRef = useRef<number | null>(null);
 
   const [revision, setRevision] = useState(0);
   const [engineInfo, setEngineInfo] = useState<EngineInfo>(DEFAULT_ENGINE_INFO);
@@ -587,23 +619,45 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
   const [terminalEnvLoading, setTerminalEnvLoading] = useState(false);
   const [terminalEnvError, setTerminalEnvError] = useState<string | null>(null);
 
+  const commitProxyStatus = useCallback((status: ProxyStatus) => {
+    setProxyStatus((prev) => (jsonEqual(prev, status) ? prev : status));
+  }, []);
+
+  const commitCaCertStatus = useCallback((status: CaCertStatus) => {
+    setCaCertStatus((prev) => (jsonEqual(prev, status) ? prev : status));
+  }, []);
+
+  const commitMcpStatus = useCallback((status: McpServerStatus) => {
+    setMcpStatus((prev) => (jsonEqual(prev, status) ? prev : status));
+  }, []);
+
+  const commitThrottleProfile = useCallback((profile: ThrottleProfile) => {
+    setThrottleProfileState((prev) => (jsonEqual(prev, profile) ? prev : profile));
+  }, []);
+
   const commitBreakpointsSnapshot = useCallback((snapshot: BreakpointsSnapshot) => {
+    if (jsonEqual(breakpointsSnapshotRef.current, snapshot)) return;
     breakpointsSnapshotRef.current = snapshot;
     setBreakpointsSnapshot(snapshot);
   }, []);
 
   const commitRulesSnapshot = useCallback((snapshot: RulesSnapshot) => {
+    if (jsonEqual(rulesSnapshotRef.current, snapshot)) return;
     rulesSnapshotRef.current = snapshot;
     setRulesSnapshot(snapshot);
   }, []);
 
   const commitSystemProxyStatus = useCallback((status: SystemProxyStatus) => {
+    if (jsonEqual(systemProxyStatusRef.current, status)) return;
     systemProxyStatusRef.current = status;
     setSystemProxyStatus(status);
   }, []);
 
   const commitPinnedHosts = useCallback((hosts: readonly string[]) => {
     const next = new Set(hosts.map((h) => h.trim()).filter(Boolean));
+    if (stringSetsEqual(pinnedDomainsRef.current, next)) {
+      return;
+    }
     pinnedDomainsRef.current = next;
     savePinnedDomains(next);
     setPinnedDomains(next);
@@ -631,11 +685,11 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
         setEngineInfo(info);
       }
       if (status) {
-        setProxyStatus(status);
+        commitProxyStatus(status);
         setConnected(true);
       }
       if (certStatus) {
-        setCaCertStatus(certStatus);
+        commitCaCertStatus(certStatus);
       }
       if (rules) {
         commitRulesSnapshot(rules);
@@ -647,17 +701,20 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
         commitSystemProxyStatus(sysProxy);
       }
       if (mcp) {
-        setMcpStatus(mcp);
+        commitMcpStatus(mcp);
       }
       if (bpSnapshot) {
         commitBreakpointsSnapshot(bpSnapshot);
       }
       if (throttle) {
-        setThrottleProfileState(throttle);
+        commitThrottleProfile(throttle);
       }
       if (mobilePortal) {
         setMobilePortalStatus(mobilePortal);
       }
+      const now = Date.now();
+      lastStatusPollAtRef.current = now;
+      lastOsStatusPollAtRef.current = now;
     });
 
     return () => {
@@ -665,18 +722,26 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
     };
   }, [
     client,
+    commitProxyStatus,
+    commitCaCertStatus,
+    commitMcpStatus,
+    commitThrottleProfile,
     commitRulesSnapshot,
     commitPinnedHosts,
     commitSystemProxyStatus,
     commitBreakpointsSnapshot,
   ]);
 
-  // 30Hz (33ms) coalesced delta polling loop with strict in-flight guard
+  // Coalesced delta polling loop with strict in-flight guard, visibility backoff,
+  // structural equality guards (0 re-renders when idle), and slow off-hot-path OS polling.
   useEffect(() => {
     let active = true;
 
     const tick = async () => {
       if (!active || pollInFlightRef.current) {
+        return;
+      }
+      if (typeof document !== "undefined" && document.hidden) {
         return;
       }
 
@@ -690,7 +755,7 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
         }
 
         const changed = ledgerRef.current.applyDelta(delta);
-        setConnected(true);
+        setConnected((prev) => (prev ? prev : true));
         if (changed) {
           setRevision(ledgerRef.current.revision);
           if (delta.total === 0) {
@@ -710,28 +775,23 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
           }
         }
 
-        // Refresh proxy status, CA status, rules, pins, system proxy, MCP, and breakpoints roughly once per second
-        statusTickRef.current += 1;
-        if (statusTickRef.current >= 30) {
-          statusTickRef.current = 0;
+        const now = Date.now();
+
+        // Lightweight non-OS status refresh (~every 2.5s), guarded by deep equality so idle ticks cause 0 re-renders
+        if (now - lastStatusPollAtRef.current >= STATUS_POLL_INTERVAL_MS) {
+          lastStatusPollAtRef.current = now;
           const pinGenAtTick = pinMutationGenRef.current;
-          const [status, certStatus, rules, pins, sysProxy, mcp, bpSnapshot, throttle] =
-            await Promise.all([
-              client.getProxyStatus().catch(() => null),
-              client.getCaCertStatus().catch(() => null),
-              client.getRulesSnapshot().catch(() => null),
-              client.getPins().catch(() => null),
-              client.getSystemProxyStatus().catch(() => null),
-              client.getMcpStatus().catch(() => null),
-              client.getBreakpointsSnapshot().catch(() => null),
-              client.getThrottleProfile().catch(() => null),
-            ]);
+          const [status, rules, pins, mcp, bpSnapshot, throttle] = await Promise.all([
+            client.getProxyStatus().catch(() => null),
+            client.getRulesSnapshot().catch(() => null),
+            client.getPins().catch(() => null),
+            client.getMcpStatus().catch(() => null),
+            client.getBreakpointsSnapshot().catch(() => null),
+            client.getThrottleProfile().catch(() => null),
+          ]);
           if (active && genAtStart === clearGenRef.current) {
             if (status) {
-              setProxyStatus(status);
-            }
-            if (certStatus) {
-              setCaCertStatus(certStatus);
+              commitProxyStatus(status);
             }
             if (rules) {
               commitRulesSnapshot(rules);
@@ -739,23 +799,37 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
             if (pins && pinGenAtTick === pinMutationGenRef.current) {
               commitPinnedHosts(pins.pinned_hosts);
             }
-            if (sysProxy) {
-              commitSystemProxyStatus(sysProxy);
-            }
             if (mcp) {
-              setMcpStatus(mcp);
+              commitMcpStatus(mcp);
             }
             if (bpSnapshot) {
               commitBreakpointsSnapshot(bpSnapshot);
             }
             if (throttle) {
-              setThrottleProfileState(throttle);
+              commitThrottleProfile(throttle);
+            }
+          }
+        }
+
+        // Slow off-hot-path OS status refresh (~every 15s) to detect external system proxy / CA changes
+        if (now - lastOsStatusPollAtRef.current >= OS_STATUS_POLL_INTERVAL_MS) {
+          lastOsStatusPollAtRef.current = now;
+          const [certStatus, sysProxy] = await Promise.all([
+            client.getCaCertStatus().catch(() => null),
+            client.getSystemProxyStatus().catch(() => null),
+          ]);
+          if (active && genAtStart === clearGenRef.current) {
+            if (certStatus) {
+              commitCaCertStatus(certStatus);
+            }
+            if (sysProxy) {
+              commitSystemProxyStatus(sysProxy);
             }
           }
         }
       } catch {
         if (active) {
-          setConnected(false);
+          setConnected((prev) => (prev ? false : prev));
         }
       } finally {
         pollInFlightRef.current = false;
@@ -767,14 +841,30 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
       void tick();
     }, pollIntervalMs);
 
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        void tick();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
     return () => {
       active = false;
       window.clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
     };
   }, [
     client,
     pollIntervalMs,
     pollLimit,
+    commitProxyStatus,
+    commitCaCertStatus,
+    commitMcpStatus,
+    commitThrottleProfile,
     commitRulesSnapshot,
     commitPinnedHosts,
     commitSystemProxyStatus,
@@ -793,9 +883,16 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
   const selectedSummaryBytes =
     (selectedSummary?.req_body_bytes ?? 0) + (selectedSummary?.res_body_bytes ?? 0);
 
-  // Lazily load FlowDetail when selection changes or selected flow completes/updates
+  // Lazily load FlowDetail when selection changes or selected flow completes/updates.
+  // Throttles byte-only refreshes while `pending` so live streams/downloads never fire 10–30 IPCs/sec.
   useEffect(() => {
+    if (detailThrottleTimerRef.current !== null) {
+      window.clearTimeout(detailThrottleTimerRef.current);
+      detailThrottleTimerRef.current = null;
+    }
+
     if (selectedFlowId === null) {
+      lastDetailKeyRef.current = "";
       setSelectedDetail(null);
       setDetailLoading(false);
       setDetailError(null);
@@ -803,24 +900,53 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
     }
 
     let cancelled = false;
-    setDetailLoading(true);
-    setDetailError(null);
+    const identityKey = `${selectedFlowId}:${selectedSummaryState ?? ""}`;
+    const isByteOnlyUpdate =
+      identityKey === lastDetailKeyRef.current && selectedSummaryState === "pending";
 
-    client
-      .getFlowDetail(selectedFlowId)
-      .then((detail) => {
-        if (cancelled) return;
-        setSelectedDetail(detail);
-        setDetailLoading(false);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setDetailError(err instanceof Error ? err.message : "Failed to load flow details");
-        setDetailLoading(false);
-      });
+    const runFetch = () => {
+      lastDetailKeyRef.current = identityKey;
+      lastDetailFetchAtRef.current = Date.now();
+      if (!isByteOnlyUpdate) {
+        setDetailLoading(true);
+      }
+      setDetailError(null);
+
+      client
+        .getFlowDetail(selectedFlowId)
+        .then((detail) => {
+          if (cancelled) return;
+          setSelectedDetail(detail);
+          setDetailLoading(false);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          setDetailError(err instanceof Error ? err.message : "Failed to load flow details");
+          setDetailLoading(false);
+        });
+    };
+
+    if (isByteOnlyUpdate) {
+      const elapsed = Date.now() - lastDetailFetchAtRef.current;
+      const waitMs = Math.max(0, DETAIL_PENDING_THROTTLE_MS - elapsed);
+      if (waitMs > 0) {
+        detailThrottleTimerRef.current = window.setTimeout(() => {
+          detailThrottleTimerRef.current = null;
+          if (!cancelled) runFetch();
+        }, waitMs);
+      } else {
+        runFetch();
+      }
+    } else {
+      runFetch();
+    }
 
     return () => {
       cancelled = true;
+      if (detailThrottleTimerRef.current !== null) {
+        window.clearTimeout(detailThrottleTimerRef.current);
+        detailThrottleTimerRef.current = null;
+      }
     };
   }, [client, selectedFlowId, selectedSummaryState, selectedSummaryBytes]);
 
@@ -1634,12 +1760,14 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
         .queryFlows(query)
         .then((res) => {
           if (reqId !== queryReqIdRef.current) return;
+          queryInFlightRef.current = false;
           setBackendQueryFlows(res.flows);
           setBackendQueryError(null);
           setFilterQueryLoading(false);
         })
         .catch((err: unknown) => {
           if (reqId !== queryReqIdRef.current) return;
+          queryInFlightRef.current = false;
           setBackendQueryFlows([]);
           setBackendQueryError(
             err instanceof Error ? err.message : "Failed to query flows",
@@ -1718,22 +1846,30 @@ export function useFlowStore(options: UseFlowStoreOptions = {}): FlowStoreState 
     };
   }, []);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
+  const clientFilterQuery = useMemo<FlowFilterQuery>(() => {
+    const trimmedSearch = deferredSearchQuery.trim();
+    return {
+      ...effectiveFilterQuery,
+      search: trimmedSearch ? trimmedSearch : null,
+    };
+  }, [effectiveFilterQuery, deferredSearchQuery]);
+
   const clientFiltered = useMemo(() => {
     if (needsBackendQuery) {
       return { flows: [] as FlowRowSummary[], error: null as string | null };
     }
     return filterFlowsByQueryClientSide(
       ledgerRef.current.flows,
-      effectiveFilterQuery,
+      clientFilterQuery,
       pinnedDomains,
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, needsBackendQuery, effectiveFilterQuery, pinnedDomains]);
+  }, [revision, needsBackendQuery, clientFilterQuery, pinnedDomains]);
 
-  const allFlows = useMemo(() => {
-    return [...ledgerRef.current.flows];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision]);
+  // Avoid O(N) full-array cloning on every delta tick; expose the ledger slice reference directly.
+  const allFlows = ledgerRef.current.flows;
 
   const filteredFlows = useMemo(() => {
     if (needsBackendQuery) {

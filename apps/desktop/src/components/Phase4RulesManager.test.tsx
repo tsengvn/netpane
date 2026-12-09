@@ -328,12 +328,16 @@ describe("Phase 4 Unified Rules Manager, Flow Context Actions & Rule-Hit Badges"
     });
     fireEvent.click(document.querySelector('[data-flow-id="201"]')!);
 
+    // Right-click flow row #201 -> quick rule actions are in row context menu (not right panel)
+    expect(screen.queryByTestId("inspector-map-local-btn")).toBeNull();
+    fireEvent.contextMenu(document.querySelector('[data-flow-id="201"]')!);
+
     await waitFor(() => {
-      expect(screen.getByTestId("inspector-map-local-btn")).toBeTruthy();
+      expect(screen.getByTestId("flow-ctx-map-local")).toBeTruthy();
     });
 
     // Click "Map Local…" -> drawer opens pre-populated with stripped path and method
-    fireEvent.click(screen.getByTestId("inspector-map-local-btn"));
+    fireEvent.click(screen.getByTestId("flow-ctx-map-local"));
 
     await waitFor(() => {
       expect(screen.getByRole("dialog", { name: /SSL Proxying Rules/i })).toBeTruthy();
@@ -347,9 +351,10 @@ describe("Phase 4 Unified Rules Manager, Flow Context Actions & Rule-Hit Badges"
     );
     expect((screen.getByLabelText("HTTP Method") as HTMLSelectElement).value).toBe("POST");
 
-    // Close drawer, then test "Map Remote…" pre-population (appends "*" to stripped path)
+    // Close drawer, then right-click row & test "Map Remote…" pre-population (appends "*" to stripped path)
     fireEvent.click(screen.getByRole("button", { name: /Close rules manager drawer/i }));
-    fireEvent.click(screen.getByTestId("inspector-map-remote-btn"));
+    fireEvent.contextMenu(document.querySelector('[data-flow-id="201"]')!);
+    fireEvent.click(screen.getByTestId("flow-ctx-map-remote"));
 
     await waitFor(() => {
       expect((screen.getByLabelText("Rule Action") as HTMLSelectElement).value).toBe("map_remote");
@@ -361,9 +366,10 @@ describe("Phase 4 Unified Rules Manager, Flow Context Actions & Rule-Hit Badges"
       "/v2/cart/items*",
     );
 
-    // Close drawer, then click 1-click "Block Host" -> creates enabled status403 block rule immediately
+    // Close drawer, then right-click row & click 1-click "Block Host" -> creates enabled status403 block rule immediately
     fireEvent.click(screen.getByRole("button", { name: /Close rules manager drawer/i }));
-    fireEvent.click(screen.getByTestId("inspector-block-host-btn"));
+    fireEvent.contextMenu(document.querySelector('[data-flow-id="201"]')!);
+    fireEvent.click(screen.getByTestId("flow-ctx-block-host"));
 
     await waitFor(() => {
       expect(upsertSpy).toHaveBeenCalledTimes(1);
@@ -383,8 +389,11 @@ describe("Phase 4 Unified Rules Manager, Flow Context Actions & Rule-Hit Badges"
       },
     });
 
+    fireEvent.contextMenu(document.querySelector('[data-flow-id="201"]')!);
     await waitFor(() => {
-      expect(screen.getByTestId("inspector-host-blocked-badge")).toBeTruthy();
+      const blockBtn = screen.getByTestId("flow-ctx-block-host") as HTMLButtonElement;
+      expect(blockBtn.disabled).toBe(true);
+      expect(blockBtn.textContent).toContain("Host Blocked");
     });
   });
 
@@ -532,15 +541,15 @@ describe("Phase 4 Unified Rules Manager, Flow Context Actions & Rule-Hit Badges"
 
     render(<App client={client} pollIntervalMs={5000} />);
 
-    // Select CONNECT tunnel flow and click "Map Local…" -> method must be cleared ("")
+    // Right-click CONNECT tunnel flow and click "Map Local…" -> method must be cleared ("")
     await waitFor(() => {
       expect(document.querySelector('[data-flow-id="401"]')).not.toBeNull();
     });
-    fireEvent.click(document.querySelector('[data-flow-id="401"]')!);
+    fireEvent.contextMenu(document.querySelector('[data-flow-id="401"]')!);
     await waitFor(() => {
-      expect(screen.getByTestId("inspector-map-local-btn")).toBeTruthy();
+      expect(screen.getByTestId("flow-ctx-map-local")).toBeTruthy();
     });
-    fireEvent.click(screen.getByTestId("inspector-map-local-btn"));
+    fireEvent.click(screen.getByTestId("flow-ctx-map-local"));
 
     await waitFor(() => {
       expect((screen.getByLabelText("Rule Action") as HTMLSelectElement).value).toBe("map_local");

@@ -111,12 +111,13 @@ describe("Phase 10 T1 TypeUI Neobrutalism × E1 Unified Dark-Ink Sidebar & Inset
       );
     });
 
-    // Runtime proxy controls present inside inset Toolbar
+    // Runtime proxy controls present inside inset Toolbar (HAR / Session relocated to Sidebar footer)
     expect(tb.getByRole("heading", { level: 1, name: "Live Traffic" })).toBeTruthy();
     expect(tb.getByTestId("toolbar-throttle-btn").textContent).toContain(
       "Network: No Throttling",
     );
-    expect(tb.getByTestId("toolbar-har-session-btn").textContent).toContain("HAR / Session");
+    expect(tb.queryByTestId("toolbar-har-session-btn")).toBeNull();
+    expect(screen.getByTestId("sidebar-har-session-btn").textContent).toContain("HAR / Session");
     expect(tb.getByTestId("toolbar-tail-btn").textContent).toContain("Tail");
     expect(tb.getByTestId("toolbar-dock-btn")).toBeTruthy();
     expect(tb.getByRole("button", { name: /Clear/i })).toBeTruthy();

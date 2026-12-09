@@ -64,12 +64,13 @@ pub fn decode_body_bytes(
     }
 
     // RFC 9110: Content-Encoding lists codings in the order applied; decode in reverse order.
-    let mut current = raw.to_vec();
+    let mut current: Option<Vec<u8>> = None;
     for encoding in encodings.iter().rev() {
-        current = decode_single_layer(&current, encoding, max_out)?;
+        let input: &[u8] = current.as_deref().unwrap_or(raw);
+        current = Some(decode_single_layer(input, encoding, max_out)?);
     }
 
-    Ok(current)
+    Ok(current.unwrap_or_else(|| raw.to_vec()))
 }
 
 fn decode_single_layer(data: &[u8], encoding: &str, max_out: usize) -> Result<Vec<u8>, String> {

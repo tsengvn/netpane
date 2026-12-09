@@ -21,10 +21,21 @@ Thumbs.db
 *.arena
 .netpane-local/
 
-# Local-only workspace directories
+# Local-only workspace directories & internal agent/planning files
 /scripts/
 /docs/
 /specs/
+/AGENTS.md
+/GEMINI.md
+/CLAUDE.md
+/.agents/
+/.agent/
+/.claude/
+/scratch/
 /leo-*/
 /howard-*/
 /amy-*/
+/sheldon-*/
+/raj-*/
+/penny-*/
+/bernadette-*/

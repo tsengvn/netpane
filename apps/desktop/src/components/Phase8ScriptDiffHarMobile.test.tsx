@@ -392,9 +392,9 @@ describe("Phase 8 JS Scripting, 8-Language Copy-As, Flow Diff, HAR/Session I/O, 
       expect(document.querySelector('[data-flow-id="820"]')).toBeTruthy();
     });
 
-    // 1. Export HAR 1.2 via Toolbar HAR / Session menu
-    fireEvent.click(screen.getByTestId("toolbar-har-session-btn"));
-    expect(screen.getByTestId("toolbar-har-session-menu")).toBeTruthy();
+    // 1. Export HAR 1.2 via Sidebar footer HAR / Session menu (relocated off top Toolbar)
+    fireEvent.click(screen.getByTestId("sidebar-har-session-btn"));
+    expect(screen.getByTestId("sidebar-har-session-menu")).toBeTruthy();
     fireEvent.click(screen.getByTestId("menu-export-har-btn"));
 
     await waitFor(() => {
@@ -441,7 +441,7 @@ describe("Phase 8 JS Scripting, 8-Language Copy-As, Flow Diff, HAR/Session I/O, 
     });
 
     // 2b. Save & Open .netpane project archive round-trip
-    fireEvent.click(screen.getByTestId("toolbar-har-session-btn"));
+    fireEvent.click(screen.getByTestId("sidebar-har-session-btn"));
     fireEvent.click(screen.getByTestId("menu-export-session-btn"));
     await waitFor(() => {
       expect(exportSessionSpy).toHaveBeenCalledTimes(1);

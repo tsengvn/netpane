@@ -210,7 +210,7 @@ export function FlowDiffModal({
   const [error, setError] = useState<string | null>(null);
   const [report, setReport] = useState<FlowDiffReport | null>(null);
 
-  // Sync initial selection whenever modal opens
+  // Sync initial selection ONLY when modal opens or initial IDs change (not on every live traffic tick)
   useEffect(() => {
     if (!open) return;
     const fallbackLeft = initialLeftFlowId ?? flows[0]?.id ?? null;
@@ -221,7 +221,8 @@ export function FlowDiffModal({
     setLeftId(fallbackLeft);
     setRightId(fallbackRight);
     setFlowFilter("");
-  }, [open, initialLeftFlowId, initialRightFlowId, flows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialLeftFlowId, initialRightFlowId]);
 
   const { cappedMatches, totalMatchCount } = useMemo(() => {
     const needle = flowFilter.trim().toLowerCase();

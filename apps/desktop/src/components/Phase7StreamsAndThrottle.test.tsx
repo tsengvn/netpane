@@ -542,13 +542,13 @@ describe("Phase 7 WebSocket & SSE Live Messages Inspector + Network Throttling",
     });
     expect(screen.getByText("Throttle (800 ms)")).toBeTruthy();
 
-    // 5. Close drawer, select flow #703, click 1-click "Throttle…" button -> prefills host & Slow 3G preset
+    // 5. Close drawer, right-click flow #703, click "Throttle…" -> prefills host & Slow 3G preset
     fireEvent.click(screen.getByLabelText("Close rules manager drawer"));
-    fireEvent.click(document.querySelector('[data-flow-id="703"]')!);
+    fireEvent.contextMenu(document.querySelector('[data-flow-id="703"]')!);
     await waitFor(() => {
-      expect(screen.getByTestId("inspector-throttle-btn")).toBeTruthy();
+      expect(screen.getByTestId("flow-ctx-throttle")).toBeTruthy();
     });
-    fireEvent.click(screen.getByTestId("inspector-throttle-btn"));
+    fireEvent.click(screen.getByTestId("flow-ctx-throttle"));
     await waitFor(() => {
       expect(screen.getByTestId("throttle-rule-fields")).toBeTruthy();
     });

@@ -82,7 +82,7 @@ impl McpRuntimeMetrics {
             total_mcp_requests,
             last_client_name,
             last_request_unix_ms: (last_ts > 0).then_some(last_ts),
-            active_mcp_mock_count: count_active_mcp_mocks(&state.rules.snapshot()),
+            active_mcp_mock_count: state.rules.active_mcp_mock_count(),
         }
     }
 }
@@ -112,10 +112,16 @@ pub fn resolve_cli_binary_hint_for_exe(current_exe: Option<&Path>) -> String {
 }
 
 /// Resolve the MCP stdio launcher binary path hint for the currently running executable.
+/// Cached once per process to avoid repeated `current_exe()` and `stat()` syscalls on status polls.
 #[must_use]
 pub fn resolve_cli_binary_hint() -> String {
-    let exe = std::env::current_exe().ok();
-    resolve_cli_binary_hint_for_exe(exe.as_deref())
+    static CACHED_HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED_HINT
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok();
+            resolve_cli_binary_hint_for_exe(exe.as_deref())
+        })
+        .clone()
 }
 
 /// Resolve the `runtime.json` path used by live-attach MCP stdio bridges.

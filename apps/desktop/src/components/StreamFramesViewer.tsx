@@ -25,7 +25,7 @@ type DirectionFilter = "all" | "sent" | "received";
 type KindFilter = "all" | "text_sse" | "binary" | "control";
 type FrameDetailMode = "json" | "text" | "hex";
 
-const VIRTUALIZE_THRESHOLD = 500;
+const VIRTUALIZE_THRESHOLD = 60;
 const FRAME_ROW_HEIGHT = 28;
 const FRAME_PAGE_LIMIT = 500;
 const MAX_CLIENT_FRAMES = 10_000;
@@ -118,6 +118,21 @@ function mergeFramesBySeq(
   if (incoming.length === 0) {
     return existing as StreamFrameRecord[];
   }
+  // O(delta) fast-path when incoming frames are strictly newer and sorted by seq
+  const lastExistingSeq = existing.length > 0 ? existing[existing.length - 1].seq : -1;
+  let monotonic = incoming[0].seq > lastExistingSeq;
+  for (let i = 1; monotonic && i < incoming.length; i += 1) {
+    if (incoming[i].seq <= incoming[i - 1].seq) {
+      monotonic = false;
+    }
+  }
+  if (monotonic) {
+    const merged = existing.length === 0 ? [...incoming] : [...existing, ...incoming];
+    return merged.length > MAX_CLIENT_FRAMES
+      ? merged.slice(merged.length - MAX_CLIENT_FRAMES)
+      : merged;
+  }
+
   const bySeq = new Map<number, StreamFrameRecord>();
   for (const frame of existing) {
     bySeq.set(frame.seq, frame);
