@@ -719,9 +719,7 @@ pub fn parse_macos_scutil_proxy_output(stdout: &str) -> OsProxyState {
     let bypass = (!exceptions.is_empty()).then(|| exceptions.join(";"));
     let auto_config_url = if pac_enable { pac_url } else { None };
 
-    if http_enable
-        && let (Some(srv), Some(port)) = (&http_proxy, http_port)
-    {
+    if http_enable && let (Some(srv), Some(port)) = (&http_proxy, http_port) {
         return OsProxyState {
             enabled: true,
             server: Some(format_host_port(srv, port)),
@@ -730,9 +728,7 @@ pub fn parse_macos_scutil_proxy_output(stdout: &str) -> OsProxyState {
         };
     }
 
-    if https_enable
-        && let (Some(srv), Some(port)) = (&https_proxy, https_port)
-    {
+    if https_enable && let (Some(srv), Some(port)) = (&https_proxy, https_port) {
         return OsProxyState {
             enabled: true,
             server: Some(format_host_port(srv, port)),

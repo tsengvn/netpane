@@ -91,8 +91,8 @@ impl SystemProxyManager {
 
     pub fn status(&self) -> Result<SystemProxyStatus, String> {
         let watchdog_active = self.is_watchdog_active();
-        let is_mock_mode = std::env::var_os(os_sys::ENV_OS_PROXY_MOCK_FILE)
-            .is_some_and(|v| !v.is_empty());
+        let is_mock_mode =
+            std::env::var_os(os_sys::ENV_OS_PROXY_MOCK_FILE).is_some_and(|v| !v.is_empty());
 
         if !is_mock_mode {
             let guard = self

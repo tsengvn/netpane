@@ -9,7 +9,7 @@ on:
       tag:
         description: "Optional release tag label for dry-run packaging"
         required: false
-        default: "v1.0.0"
+        default: "v1.0.1"
 
 permissions:
   contents: write

@@ -50,44 +50,45 @@ pub fn read_macos_proxy_status_fast() -> Result<OsProxyState, OsSysError> {
 pub fn read_macos_proxy_snapshot()
 -> Result<(OsProxyState, Vec<MacOsServiceProxySnapshot>), OsSysError> {
     let services = list_active_network_services()?;
-    let results: Vec<Result<MacOsServiceProxySnapshot, OsSysError>> =
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = services
-                .into_iter()
-                .map(|service| {
-                    scope.spawn(move || -> Result<MacOsServiceProxySnapshot, OsSysError> {
-                        let web_out = run_networksetup(&["-getwebproxy", &service])?;
-                        let (web_enabled, web_server, web_port) =
-                            parse_macos_proxy_output(&web_out);
+    let results: Vec<Result<MacOsServiceProxySnapshot, OsSysError>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = services
+            .into_iter()
+            .map(|service| {
+                scope.spawn(move || -> Result<MacOsServiceProxySnapshot, OsSysError> {
+                    let web_out = run_networksetup(&["-getwebproxy", &service])?;
+                    let (web_enabled, web_server, web_port) = parse_macos_proxy_output(&web_out);
 
-                        let secure_out = run_networksetup(&["-getsecurewebproxy", &service])?;
-                        let (secure_enabled, secure_server, secure_port) =
-                            parse_macos_proxy_output(&secure_out);
+                    let secure_out = run_networksetup(&["-getsecurewebproxy", &service])?;
+                    let (secure_enabled, secure_server, secure_port) =
+                        parse_macos_proxy_output(&secure_out);
 
-                        let bypass_out = run_networksetup(&["-getproxybypassdomains", &service])?;
-                        let bypass_domains = parse_macos_bypass_output(&bypass_out);
+                    let bypass_out = run_networksetup(&["-getproxybypassdomains", &service])?;
+                    let bypass_domains = parse_macos_bypass_output(&bypass_out);
 
-                        Ok(MacOsServiceProxySnapshot {
-                            service,
-                            web_enabled,
-                            web_server,
-                            web_port,
-                            secure_enabled,
-                            secure_server,
-                            secure_port,
-                            bypass_domains,
-                        })
+                    Ok(MacOsServiceProxySnapshot {
+                        service,
+                        web_enabled,
+                        web_server,
+                        web_port,
+                        secure_enabled,
+                        secure_server,
+                        secure_port,
+                        bypass_domains,
                     })
                 })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| {
-                    h.join()
-                        .unwrap_or_else(|_| Err(OsSysError::CommandFailed("networksetup worker panicked".into())))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join().unwrap_or_else(|_| {
+                    Err(OsSysError::CommandFailed(
+                        "networksetup worker panicked".into(),
+                    ))
                 })
-                .collect()
-        });
+            })
+            .collect()
+    });
 
     let mut snapshots = Vec::with_capacity(results.len());
     let mut primary = OsProxyState::default();
@@ -95,11 +96,14 @@ pub fn read_macos_proxy_snapshot()
     for res in results {
         let snap = res?;
         if !primary.enabled {
-            if snap.web_enabled && let (Some(srv), Some(port)) = (&snap.web_server, snap.web_port) {
+            if snap.web_enabled
+                && let (Some(srv), Some(port)) = (&snap.web_server, snap.web_port)
+            {
                 primary = OsProxyState {
                     enabled: true,
                     server: Some(format_host_port(srv, port)),
-                    bypass: (!snap.bypass_domains.is_empty()).then(|| snap.bypass_domains.join(";")),
+                    bypass: (!snap.bypass_domains.is_empty())
+                        .then(|| snap.bypass_domains.join(";")),
                     auto_config_url: None,
                 };
             } else if snap.secure_enabled
@@ -108,7 +112,8 @@ pub fn read_macos_proxy_snapshot()
                 primary = OsProxyState {
                     enabled: true,
                     server: Some(format_host_port(srv, port)),
-                    bypass: (!snap.bypass_domains.is_empty()).then(|| snap.bypass_domains.join(";")),
+                    bypass: (!snap.bypass_domains.is_empty())
+                        .then(|| snap.bypass_domains.join(";")),
                     auto_config_url: None,
                 };
             }
@@ -145,8 +150,11 @@ pub fn enable_macos_proxy_all_services(host: &str, port: u16) -> Result<(), OsSy
         handles
             .into_iter()
             .map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err(OsSysError::CommandFailed("networksetup worker panicked".into())))
+                h.join().unwrap_or_else(|_| {
+                    Err(OsSysError::CommandFailed(
+                        "networksetup worker panicked".into(),
+                    ))
+                })
             })
             .collect()
     });
@@ -172,8 +180,11 @@ pub fn disable_macos_proxy_all_services() -> Result<(), OsSysError> {
         handles
             .into_iter()
             .map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err(OsSysError::CommandFailed("networksetup worker panicked".into())))
+                h.join().unwrap_or_else(|_| {
+                    Err(OsSysError::CommandFailed(
+                        "networksetup worker panicked".into(),
+                    ))
+                })
             })
             .collect()
     });
@@ -259,13 +270,16 @@ pub fn restore_macos_proxy_snapshot(
         handles
             .into_iter()
             .map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Some(OsSysError::CommandFailed("networksetup worker panicked".into())))
+                h.join().unwrap_or_else(|_| {
+                    Some(OsSysError::CommandFailed(
+                        "networksetup worker panicked".into(),
+                    ))
+                })
             })
             .collect()
     });
 
-    for err in errors.into_iter().flatten() {
+    if let Some(err) = errors.into_iter().flatten().next() {
         return Err(err);
     }
     Ok(())

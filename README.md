@@ -7,7 +7,7 @@
 Fast, pure-Rust HTTP/1.1, HTTP/2, TLS 1.3, WebSocket & SSE debugging proxy for macOS and Windows — with a Tauri v2 desktop app, Postman-style Request Composer, and Local MCP server for AI agents.
 
 <p>
-  <img src="https://img.shields.io/badge/v1.0.0-FDC800?style=flat-square&labelColor=1C293C" alt="v1.0.0" />
+  <img src="https://img.shields.io/badge/v1.0.1-FDC800?style=flat-square&labelColor=1C293C" alt="v1.0.1" />
   <img src="https://img.shields.io/badge/Pure_Rust-0_*--sys_crates-432DD7?style=flat-square&labelColor=1C293C" alt="Pure Rust" />
   <img src="https://img.shields.io/badge/Desktop-Tauri_v2-1C293C?style=flat-square&labelColor=0B111A" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/Local_MCP-20_Tools-16A34A?style=flat-square&labelColor=1C293C" alt="Local MCP 20 Tools" />
@@ -41,6 +41,12 @@ Fast, pure-Rust HTTP/1.1, HTTP/2, TLS 1.3, WebSocket & SSE debugging proxy for m
 ## Quickstart
 
 - **Desktop App:** Download the macOS `.dmg` or Windows `.exe`/`.msi` installer from GitHub Releases, click **Trust Root CA**, and toggle **System Proxy**.
+
+**macOS first launch (unsigned community build):**
+```bash
+xattr -cr /Applications/Netpane.app
+```
+
 - **Mobile Devices:** Enable **Allow Remote / Mobile Devices** in *Devices & Terminal*, point your phone's Wi-Fi proxy to `<LAN-IP>:9090`, and open `http://proxy.netpane/ssl` (or scan the QR code) to install the Root CA.
 
 ```bash

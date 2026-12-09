@@ -790,7 +790,10 @@ async fn poll_flows_delta(
 }
 
 #[tauri::command]
-async fn get_flow_detail(state: State<'_, AppState>, flow_id: u64) -> Result<Option<FlowDetail>, String> {
+async fn get_flow_detail(
+    state: State<'_, AppState>,
+    flow_id: u64,
+) -> Result<Option<FlowDetail>, String> {
     let app = state.inner().clone();
     tokio::task::spawn_blocking(move || app.flow_detail(flow_id))
         .await
@@ -806,7 +809,10 @@ async fn clear_flows(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn set_capture_paused(state: State<'_, AppState>, paused: bool) -> Result<ProxyStatus, String> {
+async fn set_capture_paused(
+    state: State<'_, AppState>,
+    paused: bool,
+) -> Result<ProxyStatus, String> {
     let app = state.inner().clone();
     tokio::task::spawn_blocking(move || app.set_capture_paused(paused))
         .await
@@ -1110,9 +1116,7 @@ async fn set_mobile_allow_remote(
 }
 
 #[tauri::command]
-async fn get_terminal_env_bundle(
-    state: State<'_, AppState>,
-) -> Result<TerminalEnvBundle, String> {
+async fn get_terminal_env_bundle(state: State<'_, AppState>) -> Result<TerminalEnvBundle, String> {
     let app = state.inner().clone();
     tokio::task::spawn_blocking(move || app.terminal_env_bundle())
         .await
@@ -2947,7 +2951,7 @@ mod tests {
 
     #[test]
     fn cli_subcommand_handles_version_flags_and_preserves_subcommands() {
-        assert_eq!(format_desktop_version(), "netpane-desktop 1.0.0");
+        assert_eq!(format_desktop_version(), "netpane-desktop 1.0.1");
         assert_eq!(
             try_run_cli_subcommand([
                 OsString::from("netpane-desktop"),
