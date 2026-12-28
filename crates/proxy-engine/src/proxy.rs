@@ -26,7 +26,7 @@ use proxy_domain::{
     BlockMode, BreakpointMatchResult, BreakpointPhase, BreakpointResolution, CaCertStatus,
     ComposeKeyValue, FlowKind, FlowRowSummary, FlowState, FlowTiming, MobilePortalStatus,
     ScriptRuleMatch, SslDecision, SystemProxyStatus, TerminalEnvBundle, ThrottleProfile,
-    TrafficDecision, UpstreamProxyConfig, build_effective_compose_headers,
+    TrafficDecision, UpstreamProxyConfig, UpstreamScheme, build_effective_compose_headers,
     build_terminal_env_bundle, client_hello_offers_h2, contains_ignore_ascii_case,
     extract_tls_client_hello_sni, normalize_throttle_profile, validate_throttle_profile,
 };
@@ -37,6 +37,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use crate::app_radar::{AppRadarTracker, find_loopback_tcp_owner_pid};
 use crate::interceptors::breakpoints::{
     BreakpointManager, DisconnectCleanupCtx, MAX_BREAKPOINT_BODY_BYTES, PauseOutcome,
     PausedBreakpointDraft, build_breakpoint_body_preview, build_effective_response_headers,
@@ -55,6 +56,7 @@ use crate::tee_body::{
     ChainedIncomingBody, ProxyBody, ProxyReqBody, ResponseFinishCtx, SseTeeCtx, TeeBody,
 };
 use crate::tls::{CertificateAuthority, is_unknown_ca_tls_error, normalize_cert_host};
+use crate::upstream::{UpstreamStream, dial_proxy_transport, establish_proxy_tunnel};
 use crate::wire_headers::{
     SniffMode, WireHeaderQueue, WireHeaderSniffer, new_wire_header_queue, pop_wire_headers,
 };
@@ -87,7 +89,7 @@ pub struct PoolKey {
     pub sni_host: String,
     pub port: u16,
     pub dns_spoof_ip: Option<IpAddr>,
-    pub via_proxy: Option<(String, u16)>,
+    pub via_proxy: Option<(UpstreamScheme, String, u16, u64)>,
 }
 
 impl PoolKey {
@@ -105,7 +107,14 @@ impl PoolKey {
             sni_host: sni_host.to_ascii_lowercase(),
             port,
             dns_spoof_ip,
-            via_proxy: via_proxy.map(|u| (u.host.to_ascii_lowercase(), u.port)),
+            via_proxy: via_proxy.map(|u| {
+                (
+                    u.scheme,
+                    u.host.to_ascii_lowercase(),
+                    u.port,
+                    u.credential_hash(),
+                )
+            }),
         }
     }
 }
@@ -301,12 +310,14 @@ pub struct ProxyRuntimeState {
     pub upstream_tls_config_h1: Arc<rustls::ClientConfig>,
     pub key_log: Option<Arc<dyn KeyLog>>,
     pub upstream_pool: Arc<UpstreamPool>,
-    pub configured_upstream_proxy: Option<UpstreamProxyConfig>,
+    pub user_upstream_proxy: ArcSwapOption<UpstreamProxyConfig>,
     pub active_upstream_proxy: ArcSwapOption<UpstreamProxyConfig>,
     pub system_proxy: Arc<SystemProxyManager>,
     pub pins: Arc<PinnedHostsStore>,
     pub unknown_ca_hosts: Mutex<Vec<String>>,
     pub capture_paused: AtomicBool,
+    pub app_radar_enabled: AtomicBool,
+    pub app_radar: Arc<AppRadarTracker>,
     pub proxy_ipv4_addr: SocketAddr,
     pub proxy_ipv6_addr: Option<SocketAddr>,
     pub control_addr: SocketAddr,
@@ -367,6 +378,13 @@ impl ProxyRuntimeState {
         self.system_proxy.status()
     }
 
+    pub fn set_upstream_proxy(&self, config: Option<UpstreamProxyConfig>) {
+        let arc_cfg = config.map(Arc::new);
+        self.user_upstream_proxy.store(arc_cfg.clone());
+        self.active_upstream_proxy.store(arc_cfg);
+        self.upstream_pool.clear();
+    }
+
     pub fn set_system_proxy_enabled(&self, enabled: bool) -> Result<SystemProxyStatus, String> {
         let status = if enabled {
             self.system_proxy.enable()?
@@ -374,15 +392,13 @@ impl ProxyRuntimeState {
             self.system_proxy.disable()?
         };
 
+        let user_cfg = self.user_upstream_proxy.load_full();
         let next_upstream = if enabled {
-            self.configured_upstream_proxy
-                .clone()
-                .or_else(|| status.chained_upstream.clone())
+            user_cfg.or_else(|| status.chained_upstream.clone().map(Arc::new))
         } else {
-            self.configured_upstream_proxy.clone()
+            user_cfg
         };
-        self.active_upstream_proxy
-            .store(next_upstream.map(Arc::new));
+        self.active_upstream_proxy.store(next_upstream);
         self.upstream_pool.clear();
 
         Ok(status)
@@ -390,8 +406,8 @@ impl ProxyRuntimeState {
 
     pub fn disable_system_proxy_cleanly(&self) {
         self.system_proxy.disable_if_active();
-        self.active_upstream_proxy
-            .store(self.configured_upstream_proxy.clone().map(Arc::new));
+        let user_cfg = self.user_upstream_proxy.load_full();
+        self.active_upstream_proxy.store(user_cfg);
         self.upstream_pool.clear();
     }
 
@@ -492,12 +508,14 @@ struct MitmOrigin {
     port: u16,
     client_offers_h2: bool,
     downstream_is_h2: bool,
+    client_pid: Option<u32>,
 }
 
 struct ConnectTunnelCtx {
     authority_host: String,
     port: u16,
     peer_addr: SocketAddr,
+    client_pid: Option<u32>,
     started_at: Instant,
     started_at_ms: u64,
     req_headers_snapshot: Vec<(String, String)>,
@@ -610,6 +628,17 @@ pub async fn run_proxy_listener(
                     continue;
                 };
                 let _ = stream.set_nodelay(true);
+                // Accept-time PID attribution: single Relaxed atomic load (0 syscalls) when OFF!
+                let client_pid = if state.app_radar_enabled.load(Ordering::Relaxed) {
+                    let proxy_port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+                    if proxy_port > 0 {
+                        find_loopback_tcp_owner_pid(peer_addr.port(), proxy_port)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let state_clone = Arc::clone(&state);
                 let mut conn_shutdown = shutdown_rx.clone();
                 tokio::spawn(async move {
@@ -626,7 +655,8 @@ pub async fn run_proxy_listener(
                         let wire_q = Arc::clone(&req_wire_queue);
                         let shutdown = req_shutdown.clone();
                         async move {
-                            handle_proxy_request(req, peer_addr, st, wire_q, shutdown).await
+                            handle_proxy_request(req, peer_addr, client_pid, st, wire_q, shutdown)
+                                .await
                         }
                     });
                     let conn = server_h1::Builder::new()
@@ -651,21 +681,39 @@ pub async fn run_proxy_listener(
 async fn handle_proxy_request(
     req: Request<Incoming>,
     peer_addr: SocketAddr,
+    client_pid: Option<u32>,
     state: Arc<ProxyRuntimeState>,
     req_wire_queue: WireHeaderQueue,
     conn_shutdown: watch::Receiver<bool>,
 ) -> Result<Response<ProxyBody>, DropConnectionError> {
     let wire_req_headers = pop_wire_headers(&req_wire_queue);
     if req.method() == Method::CONNECT {
-        handle_connect(req, peer_addr, state, wire_req_headers, conn_shutdown).await
+        handle_connect(
+            req,
+            peer_addr,
+            client_pid,
+            state,
+            wire_req_headers,
+            conn_shutdown,
+        )
+        .await
     } else {
-        handle_http_forward(req, peer_addr, state, wire_req_headers, conn_shutdown).await
+        handle_http_forward(
+            req,
+            peer_addr,
+            client_pid,
+            state,
+            wire_req_headers,
+            conn_shutdown,
+        )
+        .await
     }
 }
 
 async fn handle_http_forward(
     req: Request<Incoming>,
     peer_addr: SocketAddr,
+    client_pid: Option<u32>,
     state: Arc<ProxyRuntimeState>,
     wire_req_headers: Option<Vec<(String, String)>>,
     conn_shutdown: watch::Receiver<bool>,
@@ -689,7 +737,8 @@ async fn handle_http_forward(
 
     let capture_paused = state.capture_paused.load(Ordering::Relaxed);
     let hop_count = count_netpane_hops(req.headers());
-    let req_headers_snapshot = wire_req_headers.unwrap_or_else(|| collect_headers(req.headers()));
+    let req_headers_snapshot =
+        strip_proxy_auth_snapshot(wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())));
     let req_content_encoding = header_value_string(req.headers(), header::CONTENT_ENCODING);
 
     // Self-loop guard: block targeting proxy's own loopback port or hop count >= 2
@@ -736,6 +785,9 @@ async fn handle_http_forward(
         state
             .store
             .set_flow_tls_meta(id, Some("HTTP/1.1".to_string()), false, None);
+        if client_pid.is_some() {
+            state.store.set_flow_client_pid(id, client_pid);
+        }
         Some(id)
     };
 
@@ -775,6 +827,7 @@ async fn handle_http_forward(
 async fn handle_connect(
     req: Request<Incoming>,
     peer_addr: SocketAddr,
+    client_pid: Option<u32>,
     state: Arc<ProxyRuntimeState>,
     wire_req_headers: Option<Vec<(String, String)>>,
     mut conn_shutdown: watch::Receiver<bool>,
@@ -791,7 +844,8 @@ async fn handle_connect(
 
     let capture_paused = state.capture_paused.load(Ordering::Relaxed);
     let hop_count = count_netpane_hops(req.headers());
-    let req_headers_snapshot = wire_req_headers.unwrap_or_else(|| collect_headers(req.headers()));
+    let req_headers_snapshot =
+        strip_proxy_auth_snapshot(wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())));
 
     if is_self_loop(&authority_host, port, &state) || hop_count >= 2 {
         if !capture_paused {
@@ -855,6 +909,7 @@ async fn handle_connect(
         authority_host,
         port,
         peer_addr,
+        client_pid,
         started_at,
         started_at_ms,
         req_headers_snapshot,
@@ -1286,6 +1341,9 @@ async fn run_blind_tunnel<S: AsyncRead + AsyncWrite + Unpin, U: AsyncRead + Asyn
         state
             .store
             .set_flow_tls_meta(id, None, false, Some(passthrough_reason.to_string()));
+        if ctx.client_pid.is_some() {
+            state.store.set_flow_client_pid(id, ctx.client_pid);
+        }
         if let Some((rule_id, spoof_ip)) = connect_dns_spoof {
             state.store.set_flow_rule_match(
                 id,
@@ -1340,6 +1398,13 @@ async fn run_blind_tunnel<S: AsyncRead + AsyncWrite + Unpin, U: AsyncRead + Asyn
     }
 
     if let Some(id) = flow_id {
+        if let Some(pid) = ctx.client_pid
+            && state.app_radar_enabled.load(Ordering::Relaxed)
+        {
+            state
+                .app_radar
+                .record_flow_bytes(pid, client_to_server, server_to_client);
+        }
         state
             .store
             .set_tunnel_bytes(id, client_to_server, server_to_client);
@@ -1519,6 +1584,7 @@ async fn run_mitm_tunnel<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         port: ctx.port,
         client_offers_h2,
         downstream_is_h2,
+        client_pid: ctx.client_pid,
     });
 
     let peer_addr = ctx.peer_addr;
@@ -1601,7 +1667,7 @@ async fn handle_mitm_request(
     let capture_paused = state.capture_paused.load(Ordering::Relaxed);
     let hop_count = count_netpane_hops(req.headers());
     let mut req_headers_snapshot =
-        wire_req_headers.unwrap_or_else(|| collect_headers(req.headers()));
+        strip_proxy_auth_snapshot(wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())));
     if req.version() == Version::HTTP_2
         && !req.headers().contains_key(header::HOST)
         && let Some(auth) = req.uri().authority()
@@ -1669,6 +1735,9 @@ async fn handle_mitm_request(
         state
             .store
             .set_flow_tls_meta(id, Some(http_version_str.to_string()), true, None);
+        if origin.client_pid.is_some() {
+            state.store.set_flow_client_pid(id, origin.client_pid);
+        }
         Some(id)
     };
 
@@ -1904,6 +1973,74 @@ async fn dispatch_with_traffic_rules(
                     Ok(blocked.response)
                 }
             }
+        }
+        TrafficDecision::MapResponse {
+            rule_id,
+            status_code,
+            headers,
+            body,
+        } => {
+            let is_head = req.method() == Method::HEAD;
+            let (_parts, req_body) = req.into_parts();
+            if !request_body_already_recorded {
+                drain_request_body_to_store(req_body, &state.store, ctx.flow_id).await;
+            }
+            let outcome = map_local::execute_map_response(
+                status_code,
+                &headers,
+                &body,
+                is_head,
+                ctx.downstream_is_h2,
+            );
+
+            if let Some(mut resp_bp) = response_bp_ctx
+                && state.breakpoints.can_pause()
+                && outcome.body_bytes.len() <= MAX_BREAKPOINT_BODY_BYTES
+            {
+                if let Some(id) = ctx.flow_id {
+                    state.store.set_flow_rule_match(
+                        id,
+                        Some(rule_id),
+                        Some("map_response".to_string()),
+                        outcome.effective_upstream_url,
+                    );
+                }
+                resp_bp.preserve_existing_rule_match = true;
+                let ttfb_at = Instant::now();
+                let elapsed_ms = u64::try_from(ctx.started_at.elapsed().as_millis()).unwrap_or(0);
+                let (res_parts, _body) = outcome.response.into_parts();
+                return intercept_response_mid_flight(
+                    res_parts,
+                    outcome.response_headers,
+                    outcome.body_bytes.clone(),
+                    outcome.body_bytes.len() as u64,
+                    false,
+                    ctx.flow_id,
+                    ctx.started_at,
+                    ttfb_at,
+                    0,
+                    elapsed_ms,
+                    ctx.downstream_is_h2,
+                    resp_bp,
+                    &state,
+                )
+                .await;
+            }
+
+            finish_synthetic_flow(
+                &state,
+                ctx.flow_id,
+                ctx.started_at,
+                Some(rule_id),
+                Some("map_response".to_string()),
+                outcome.effective_upstream_url,
+                outcome.status_code,
+                outcome.response_headers,
+                outcome.content_type,
+                &outcome.body_bytes,
+                outcome.error,
+            );
+            Ok(outcome.response)
         }
         TrafficDecision::MapLocal {
             rule_id,
@@ -2400,7 +2537,14 @@ async fn forward_to_upstream_http(
         parts.headers.insert(header::HOST, hv);
     }
 
-    if upstream_proxy.is_some() {
+    let is_http_or_https_proxy = upstream_proxy
+        .as_ref()
+        .is_some_and(|u| !u.scheme.is_socks());
+    let is_socks_proxy = upstream_proxy
+        .as_ref()
+        .is_some_and(|u| u.scheme.is_socks());
+
+    if is_http_or_https_proxy {
         let target_host_str = match spec.dns_spoof_ip {
             Some(ip) => ip.to_string(),
             None => spec.dial_host.clone(),
@@ -2409,6 +2553,12 @@ async fn forward_to_upstream_http(
         let absolute_uri_str = format!("http://{authority}{}", spec.target_path_and_query);
         if let Ok(abs_uri) = absolute_uri_str.parse::<Uri>() {
             parts.uri = abs_uri;
+        }
+        if let Some(ref up) = upstream_proxy
+            && let Some(auth) = up.proxy_auth_basic_header()
+            && let Ok(hv) = HeaderValue::from_str(&auth)
+        {
+            parts.headers.insert(header::PROXY_AUTHORIZATION, hv);
         }
     } else if let Ok(origin_uri) = spec.target_path_and_query.parse::<Uri>() {
         parts.uri = origin_uri;
@@ -2422,7 +2572,10 @@ async fn forward_to_upstream_http(
     let tee_req_body = TeeBody::new_request(req_body, Arc::clone(&state.store), req_tee_flow_id);
     let upstream_req = Request::from_parts(parts, tee_req_body);
 
-    let pool_key = if let Some(ref up) = upstream_proxy {
+    // SOCKS5/SOCKS5h tunnels bind a single socket to one destination origin, so ALWAYS key by target origin!
+    let pool_key = if is_http_or_https_proxy
+        && let Some(ref up) = upstream_proxy
+    {
         PoolKey::new(
             false,
             &up.host,
@@ -2438,7 +2591,7 @@ async fn forward_to_upstream_http(
             &spec.dial_host,
             spec.target_port,
             spec.dns_spoof_ip,
-            None,
+            upstream_proxy.as_deref(),
         )
     };
 
@@ -2449,19 +2602,54 @@ async fn forward_to_upstream_http(
     {
         (pooled_sender, pooled_q, 0)
     } else {
-        let connect_fut = async {
-            if let Some(ref up) = upstream_proxy {
-                TcpStream::connect((up.host.as_str(), up.port)).await
-            } else if let Some(ip) = spec.dns_spoof_ip {
-                TcpStream::connect(SocketAddr::new(ip, spec.target_port)).await
-            } else {
-                TcpStream::connect((spec.dial_host.as_str(), spec.target_port)).await
+        let upstream_stream: UpstreamStream = if is_socks_proxy {
+            match connect_upstream_tcp_or_tunnel(
+                &spec.dial_host,
+                spec.target_port,
+                spec.dns_spoof_ip,
+                &state,
+            )
+            .await
+            {
+                Ok(s) => s,
+                Err((status, msg)) => {
+                    record_gateway_error(&state, flow_id, started_at, &msg);
+                    return Ok(text_response_versioned(
+                        status,
+                        &msg,
+                        spec.downstream_is_h2,
+                    ));
+                }
             }
-        };
-        let upstream_stream =
+        } else if let Some(ref up) = upstream_proxy {
+            match dial_proxy_transport(
+                up,
+                Arc::clone(&state.upstream_tls_config_h1),
+                UPSTREAM_CONNECT_TIMEOUT,
+            )
+            .await
+            {
+                Ok(t) => t.stream,
+                Err(err) => {
+                    record_gateway_error(&state, flow_id, started_at, &err.message);
+                    return Ok(text_response_versioned(
+                        err.status,
+                        &err.message,
+                        spec.downstream_is_h2,
+                    ));
+                }
+            }
+        } else {
+            let connect_fut = async {
+                if let Some(ip) = spec.dns_spoof_ip {
+                    TcpStream::connect(SocketAddr::new(ip, spec.target_port)).await
+                } else {
+                    TcpStream::connect((spec.dial_host.as_str(), spec.target_port)).await
+                }
+            };
             match tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, connect_fut).await {
                 Ok(Ok(stream)) => {
-                    if upstream_proxy.is_none() && is_peer_self_loop(&stream, &state) {
+                    if is_peer_self_loop(&stream, &state) {
                         drop(stream);
                         record_loop_detected_existing_flow(&state, flow_id, started_at);
                         return Ok(text_response_versioned(
@@ -2471,7 +2659,7 @@ async fn forward_to_upstream_http(
                         ));
                     }
                     let _ = stream.set_nodelay(true);
-                    stream
+                    UpstreamStream::Tcp(stream)
                 }
                 Ok(Err(err)) => {
                     record_gateway_error(
@@ -2494,7 +2682,8 @@ async fn forward_to_upstream_http(
                         spec.downstream_is_h2,
                     ));
                 }
-            };
+            }
+        };
         let dns_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let throttled_stream = if spec.throttle_rule_id.is_some() {
             ThrottledIo::new(upstream_stream, &spec.effective_throttle)
@@ -4039,6 +4228,10 @@ async fn finalize_upstream_response(
                         dns_connect_ms: Some(dns_connect_ms),
                         ttfb_ms: Some(ttfb_ms),
                         status_code,
+                        app_radar: state
+                            .app_radar_enabled
+                            .load(Ordering::Relaxed)
+                            .then(|| Arc::clone(&state.app_radar)),
                         event_tx: state.event_tx.clone(),
                     })
                 } else {
@@ -4132,6 +4325,10 @@ async fn finalize_upstream_response(
             dns_connect_ms: Some(dns_connect_ms),
             ttfb_ms: Some(ttfb_ms),
             status_code,
+            app_radar: state
+                .app_radar_enabled
+                .load(Ordering::Relaxed)
+                .then(|| Arc::clone(&state.app_radar)),
             event_tx: state.event_tx.clone(),
         })
     } else {
@@ -4555,8 +4752,22 @@ fn finish_synthetic_flow(
         error,
         false,
     ) {
+        if state.app_radar_enabled.load(Ordering::Relaxed)
+            && let Some(pid) = summary.client_pid
+        {
+            state.app_radar.record_flow_bytes(
+                pid,
+                summary.req_body_bytes.max(1),
+                summary.res_body_bytes.max(1),
+            );
+        }
         let _ = state.event_tx.send(summary);
     }
+}
+
+fn strip_proxy_auth_snapshot(mut headers: Vec<(String, String)>) -> Vec<(String, String)> {
+    headers.retain(|(k, _)| !k.eq_ignore_ascii_case("proxy-authorization"));
+    headers
 }
 
 pub(crate) async fn connect_upstream_tcp_or_tunnel(
@@ -4564,7 +4775,7 @@ pub(crate) async fn connect_upstream_tcp_or_tunnel(
     target_port: u16,
     dns_spoof_ip: Option<IpAddr>,
     state: &ProxyRuntimeState,
-) -> Result<TcpStream, (StatusCode, String)> {
+) -> Result<UpstreamStream, (StatusCode, String)> {
     let upstream_proxy = resolve_effective_upstream_proxy(state, dns_spoof_ip);
     let Some(proxy_cfg) = upstream_proxy else {
         let connect_fut = async {
@@ -4585,7 +4796,7 @@ pub(crate) async fn connect_upstream_tcp_or_tunnel(
                     ));
                 }
                 let _ = stream.set_nodelay(true);
-                Ok(stream)
+                Ok(UpstreamStream::Tcp(stream))
             }
             Ok(Err(err)) => Err((StatusCode::BAD_GATEWAY, format!("502 Bad Gateway: {err}"))),
             Err(_) => Err((
@@ -4602,110 +4813,24 @@ pub(crate) async fn connect_upstream_tcp_or_tunnel(
         ));
     }
 
-    let mut stream = match tokio::time::timeout(
+    let transport = dial_proxy_transport(
+        &proxy_cfg,
+        Arc::clone(&state.upstream_tls_config_h1),
         UPSTREAM_CONNECT_TIMEOUT,
-        TcpStream::connect((proxy_cfg.host.as_str(), proxy_cfg.port)),
     )
     .await
-    {
-        Ok(Ok(s)) => {
-            let _ = s.set_nodelay(true);
-            s
-        }
-        Ok(Err(err)) => {
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                format!(
-                    "502 Bad Gateway: upstream proxy {} connect failed: {err}",
-                    proxy_cfg.authority()
-                ),
-            ));
-        }
-        Err(_) => {
-            return Err((
-                StatusCode::GATEWAY_TIMEOUT,
-                format!(
-                    "504 Gateway Timeout: upstream proxy {} connect timed out",
-                    proxy_cfg.authority()
-                ),
-            ));
-        }
-    };
+    .map_err(crate::upstream::UpstreamDialError::into_status_msg)?;
 
-    let connect_host = match dns_spoof_ip {
-        Some(ip) => ip.to_string(),
-        None => target_host.to_string(),
-    };
-    let target_authority = if connect_host.contains(':') && !connect_host.starts_with('[') {
-        format!("[{connect_host}]:{target_port}")
-    } else {
-        format!("{connect_host}:{target_port}")
-    };
-    let connect_req = format!(
-        "CONNECT {target_authority} HTTP/1.1\r\nHost: {target_authority}\r\nProxy-Connection: keep-alive\r\n\r\n"
-    );
-
-    let handshake_res = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, async {
-        stream.write_all(connect_req.as_bytes()).await?;
-        stream.flush().await?;
-
-        // Read header bytes 1-at-a-time until `\r\n\r\n` so we never over-read tunneled TLS bytes.
-        const MAX_CONNECT_HEAD: usize = 16 * 1024;
-        let mut head = Vec::with_capacity(256);
-        let mut byte = [0u8; 1];
-        loop {
-            let n = stream.read(&mut byte).await?;
-            if n == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "upstream proxy closed connection during CONNECT",
-                ));
-            }
-            head.push(byte[0]);
-            if head.len() >= 4 && &head[head.len() - 4..] == b"\r\n\r\n" {
-                break;
-            }
-            if head.len() >= MAX_CONNECT_HEAD {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "upstream proxy CONNECT response headers exceeded 16 KiB",
-                ));
-            }
-        }
-        Ok::<Vec<u8>, io::Error>(head)
-    })
-    .await;
-
-    let head = match handshake_res {
-        Ok(Ok(bytes)) => bytes,
-        Ok(Err(err)) => {
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                format!("502 Bad Gateway: upstream proxy CONNECT failed: {err}"),
-            ));
-        }
-        Err(_) => {
-            return Err((
-                StatusCode::GATEWAY_TIMEOUT,
-                "504 Gateway Timeout: upstream proxy CONNECT timed out".to_string(),
-            ));
-        }
-    };
-
-    let head_str = String::from_utf8_lossy(&head);
-    let status_line = head_str.lines().next().unwrap_or("").trim();
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse::<u16>().ok());
-    if !status_line.starts_with("HTTP/1.") || status_code != Some(200) {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            format!("502 Bad Gateway: upstream proxy CONNECT rejected ({status_line})"),
-        ));
-    }
-
-    Ok(stream)
+    establish_proxy_tunnel(
+        transport.stream,
+        &proxy_cfg,
+        target_host,
+        target_port,
+        dns_spoof_ip,
+        UPSTREAM_CONNECT_TIMEOUT,
+    )
+    .await
+    .map_err(crate::upstream::UpstreamDialError::into_status_msg)
 }
 
 pub(crate) enum ThrottleBinding {
@@ -4721,7 +4846,7 @@ pub(crate) async fn dial_upstream_tls(
     offer_h2: bool,
     dns_spoof_ip: Option<IpAddr>,
     state: &ProxyRuntimeState,
-) -> Result<tokio_rustls::client::TlsStream<ThrottledIo<TcpStream>>, (StatusCode, String)> {
+) -> Result<tokio_rustls::client::TlsStream<ThrottledIo<UpstreamStream>>, (StatusCode, String)> {
     dial_upstream_tls_with_throttle(
         dial_host,
         sni_host,
@@ -4742,7 +4867,7 @@ pub(crate) async fn dial_upstream_tls_with_throttle(
     dns_spoof_ip: Option<IpAddr>,
     throttle_binding: ThrottleBinding,
     state: &ProxyRuntimeState,
-) -> Result<tokio_rustls::client::TlsStream<ThrottledIo<TcpStream>>, (StatusCode, String)> {
+) -> Result<tokio_rustls::client::TlsStream<ThrottledIo<UpstreamStream>>, (StatusCode, String)> {
     let raw_tcp = connect_upstream_tcp_or_tunnel(dial_host, port, dns_spoof_ip, state).await?;
     let tcp = match throttle_binding {
         ThrottleBinding::Passthrough => ThrottledIo::passthrough(raw_tcp),

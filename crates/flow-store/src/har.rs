@@ -1085,6 +1085,7 @@ pub fn import_har_document(store: &FlowStore, doc: HarDocument) -> Result<usize,
         guard.parent_flow_ids.push_back(None);
         guard.stream_kinds.push_back(item.stream_kind);
         guard.stream_frame_counts.push_back(frame_count);
+        guard.client_pids.push_back(None);
         guard.req_spans.push_back(item.req_record);
         guard.res_spans.push_back(item.res_record);
         guard.details.push_back(item.detail);

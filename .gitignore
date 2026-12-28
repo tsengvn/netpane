@@ -7,6 +7,10 @@ node_modules/
 apps/desktop/dist/
 apps/desktop/src-tauri/gen/
 
+# macOS SwiftPM & Packaged App Bundle
+.build/
+/dist/
+
 # OS & Editor
 .DS_Store
 Thumbs.db

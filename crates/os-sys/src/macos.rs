@@ -125,41 +125,30 @@ pub fn read_macos_proxy_snapshot()
 }
 
 pub fn enable_macos_proxy_all_services(host: &str, port: u16) -> Result<(), OsSysError> {
-    let services = list_active_network_services()?;
+    let (_, snapshots) = read_macos_proxy_snapshot()?;
     let port_str = port.to_string();
-    let results: Vec<Result<(), OsSysError>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = services
-            .iter()
-            .map(|service| {
-                let port_ref = port_str.as_str();
-                scope.spawn(move || -> Result<(), OsSysError> {
-                    let _ = run_networksetup(&["-setwebproxy", service, host, port_ref])?;
-                    let _ = run_networksetup(&["-setsecurewebproxy", service, host, port_ref])?;
-                    let _ = run_networksetup(&[
-                        "-setproxybypassdomains",
-                        service,
-                        "localhost",
-                        "127.0.0.1",
-                        "::1",
-                        "*.local",
-                    ])?;
-                    Ok(())
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| {
-                h.join().unwrap_or_else(|_| {
-                    Err(OsSysError::CommandFailed(
-                        "networksetup worker panicked".into(),
-                    ))
-                })
-            })
-            .collect()
-    });
-    for res in results {
-        res?;
+    let mut mutated: Vec<MacOsServiceProxySnapshot> = Vec::with_capacity(snapshots.len());
+    for snap in &snapshots {
+        let res = (|| -> Result<(), OsSysError> {
+            let _ = run_networksetup(&["-setwebproxy", &snap.service, host, &port_str])?;
+            let _ = run_networksetup(&["-setsecurewebproxy", &snap.service, host, &port_str])?;
+            let _ = run_networksetup(&[
+                "-setproxybypassdomains",
+                &snap.service,
+                "localhost",
+                "127.0.0.1",
+                "::1",
+                "*.local",
+            ])?;
+            Ok(())
+        })();
+        if let Err(err) = res {
+            // Roll back any already-mutated services (plus this service) to avoid partial state.
+            mutated.push(snap.clone());
+            let _ = restore_macos_proxy_snapshot(&mutated);
+            return Err(err);
+        }
+        mutated.push(snap.clone());
     }
     Ok(())
 }

@@ -6,13 +6,13 @@ pub mod simulators;
 pub mod windows;
 
 pub use proxy::{
-    DEFAULT_PROXY_BYPASS, ENV_OS_PROXY_MOCK_FILE, MacOsServiceProxySnapshot, OsProxyState,
-    ProxyBackend, SYSTEM_PROXY_JOURNAL_FILENAME, SystemProxyJournal, disable_system_proxy,
-    enable_system_proxy, extract_chained_upstream, inspect_system_proxy_status, is_process_alive,
-    is_self_proxy_endpoint, journal_path_for, parse_macos_bypass_output,
-    parse_macos_network_services, parse_macos_proxy_output, parse_proxy_server_endpoint,
-    read_journal, read_mock_proxy_state, recover_orphaned_journal, restore_from_journal,
-    write_mock_proxy_state,
+    DEFAULT_PROXY_BYPASS, ENV_FORBID_REAL_SYSPROXY, ENV_OS_PROXY_MOCK_FILE,
+    MacOsServiceProxySnapshot, OsProxyState, ProxyBackend, SYSTEM_PROXY_JOURNAL_FILENAME,
+    SystemProxyJournal, disable_system_proxy, enable_system_proxy, extract_chained_upstream,
+    inspect_system_proxy_status, is_process_alive, is_self_proxy_endpoint, journal_path_for,
+    parse_macos_bypass_output, parse_macos_network_services, parse_macos_proxy_output,
+    parse_proxy_server_endpoint, read_journal, read_mock_proxy_state, recover_orphaned_journal,
+    restore_from_journal, write_mock_proxy_state,
 };
 pub use simulators::{
     ENV_SIMULATOR_MOCK, detect_simulators, parse_adb_devices_output,

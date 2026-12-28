@@ -1,0 +1,4 @@
+module CNetpaneFFI [system] {
+    header "../../../../crates/netpane-ffi/include/netpane_ffi.h"
+    export *
+}

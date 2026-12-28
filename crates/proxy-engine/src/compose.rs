@@ -347,6 +347,9 @@ async fn send_single_hop(
 
     let mut header_map = HeaderMap::new();
     for (k, v) in headers {
+        if k.eq_ignore_ascii_case("proxy-authorization") {
+            continue;
+        }
         let name = HeaderName::from_bytes(k.as_bytes()).map_err(|err| {
             ComposeError::InvalidRequest(format!("invalid header name '{k}': {err}"))
         })?;
@@ -481,35 +484,62 @@ async fn send_single_hop(
             ttfb_ms,
         })
     } else {
-        let tcp = if let Some(ref up) = upstream_proxy {
-            TcpStream::connect((up.host.as_str(), up.port))
+        let is_socks = upstream_proxy
+            .as_ref()
+            .is_some_and(|u| u.scheme.is_socks());
+        let is_http_or_https_proxy = upstream_proxy
+            .as_ref()
+            .is_some_and(|u| !u.scheme.is_socks());
+
+        let upstream_io: crate::upstream::UpstreamStream = if let Some(ref up) = upstream_proxy {
+            let transport = crate::upstream::dial_proxy_transport(
+                up,
+                Arc::clone(&state.upstream_tls_config_h1),
+                std::time::Duration::from_secs(30),
+            )
+            .await
+            .map_err(|err| ComposeError::Upstream(err.message))?;
+            if up.scheme.is_socks() {
+                crate::upstream::establish_proxy_tunnel(
+                    transport.stream,
+                    up,
+                    dial_host,
+                    port,
+                    dns_spoof_ip,
+                    std::time::Duration::from_secs(30),
+                )
                 .await
-                .map_err(|err| {
-                    ComposeError::Upstream(format!(
-                        "upstream proxy {} connect failed: {err}",
-                        up.authority()
-                    ))
-                })?
+                .map_err(|err| ComposeError::Upstream(err.message))?
+            } else {
+                transport.stream
+            }
         } else if let Some(ip) = dns_spoof_ip {
-            TcpStream::connect(SocketAddr::new(ip, port))
+            let tcp = TcpStream::connect(SocketAddr::new(ip, port))
                 .await
-                .map_err(|err| ComposeError::Upstream(format!("connect failed: {err}")))?
+                .map_err(|err| ComposeError::Upstream(format!("connect failed: {err}")))?;
+            let _ = tcp.set_nodelay(true);
+            crate::upstream::UpstreamStream::Tcp(tcp)
         } else {
-            TcpStream::connect((dial_host, port))
+            let tcp = TcpStream::connect((dial_host, port))
                 .await
-                .map_err(|err| ComposeError::Upstream(format!("connect failed: {err}")))?
+                .map_err(|err| ComposeError::Upstream(format!("connect failed: {err}")))?;
+            if is_peer_self_loop(&tcp, state) {
+                return Err(ComposeError::LoopDetected(
+                    "508 Loop Detected: outbound peer resolved to Netpane local listener"
+                        .to_string(),
+                ));
+            }
+            let _ = tcp.set_nodelay(true);
+            crate::upstream::UpstreamStream::Tcp(tcp)
         };
-        if upstream_proxy.is_none() && is_peer_self_loop(&tcp, state) {
-            return Err(ComposeError::LoopDetected(
-                "508 Loop Detected: outbound peer resolved to Netpane local listener".to_string(),
-            ));
-        }
-        let _ = tcp.set_nodelay(true);
         let dns_connect_ms = u64::try_from(hop_started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let wire_q = new_wire_header_queue();
-        let sniffed =
-            WireHeaderSniffer::new(tcp, SniffMode::UpstreamResponses, Arc::clone(&wire_q));
+        let sniffed = WireHeaderSniffer::new(
+            upstream_io,
+            SniffMode::UpstreamResponses,
+            Arc::clone(&wire_q),
+        );
         let (mut sender, conn) = client_h1::Builder::new()
             .preserve_header_case(true)
             .title_case_headers(false)
@@ -527,7 +557,15 @@ async fn send_single_hop(
         })?;
         header_map.insert(header::HOST, host_val);
 
-        let uri_str = if upstream_proxy.is_some() {
+        if is_http_or_https_proxy
+            && let Some(ref up) = upstream_proxy
+            && let Some(auth) = up.proxy_auth_basic_header()
+            && let Ok(hv) = HeaderValue::from_str(&auth)
+        {
+            header_map.insert(header::PROXY_AUTHORIZATION, hv);
+        }
+
+        let uri_str = if is_http_or_https_proxy && !is_socks {
             let target_host = match dns_spoof_ip {
                 Some(ip) => ip.to_string(),
                 None => dial_host.to_string(),
@@ -839,6 +877,50 @@ async fn run_compose_hops(
                             ));
                         }
                     }
+                }
+                TrafficDecision::MapResponse {
+                    rule_id,
+                    status_code,
+                    headers,
+                    body,
+                } => {
+                    matched_rule_id = Some(rule_id);
+                    matched_rule_action = Some("map_response".to_string());
+                    let outcome = map_local::execute_map_response(
+                        status_code,
+                        &headers,
+                        &body,
+                        cur_method == Method::HEAD,
+                        false,
+                    );
+                    state.store.set_flow_rule_match(
+                        flow_id,
+                        matched_rule_id.clone(),
+                        matched_rule_action.clone(),
+                        outcome.effective_upstream_url.clone(),
+                    );
+                    let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(0);
+                    let status =
+                        StatusCode::from_u16(outcome.status_code).unwrap_or(StatusCode::OK);
+                    return Ok(finalize_compose_response(
+                        state,
+                        flow_id,
+                        status,
+                        "HTTP/1.1".to_string(),
+                        duration_ms,
+                        0,
+                        duration_ms,
+                        effective_url,
+                        matched_rule_id,
+                        matched_rule_action,
+                        outcome.response_headers,
+                        outcome.content_type,
+                        None,
+                        &outcome.body_bytes,
+                        outcome.body_bytes.len() as u64,
+                        false,
+                        cur_url.scheme == "https",
+                    ));
                 }
                 TrafficDecision::MapLocal {
                     rule_id,

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../../.." && pwd)"
+APP_DIR="$ROOT_DIR/macos/NetpaneApp"
+DIST_APP="$ROOT_DIR/dist/Netpane.app"
+
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
+
+echo "==> [1/4] Building slim pure-Rust C-ABI static library (netpane-ffi release, macOS ${MACOSX_DEPLOYMENT_TARGET}+)..."
+cd "$ROOT_DIR"
+cargo build -p netpane-ffi --release
+
+echo "==> [2/4] Ensuring AppIcon.icns & Menu Bar template icons exist..."
+if [[ ! -f "$APP_DIR/Resources/AppIcon.icns" ]]; then
+    if [[ -z "${NETPANE_ICON_SRC:-}" || ! -f "$NETPANE_ICON_SRC" ]]; then
+        echo "ERROR: $APP_DIR/Resources/AppIcon.icns is missing. Set NETPANE_ICON_SRC=/path/to/icon.jpg to regenerate it." >&2
+        exit 1
+    fi
+    mkdir -p "$APP_DIR/Resources"
+    swift "$APP_DIR/scripts/build_app_icon.swift" "$NETPANE_ICON_SRC" "$APP_DIR/Resources"
+fi
+
+echo "==> [3/4] Building native Swift 6 / SwiftUI + AppKit binary..."
+cd "$APP_DIR"
+swift build -c release
+
+SWIFT_BIN="$APP_DIR/.build/release/Netpane"
+if [[ ! -f "$SWIFT_BIN" ]]; then
+    echo "ERROR: Expected Swift binary not found at $SWIFT_BIN" >&2
+    exit 1
+fi
+
+echo "==> [4/4] Packaging self-contained $DIST_APP..."
+rm -rf "$DIST_APP"
+mkdir -p "$DIST_APP/Contents/MacOS" "$DIST_APP/Contents/Resources"
+cp "$SWIFT_BIN" "$DIST_APP/Contents/MacOS/Netpane"
+chmod +x "$DIST_APP/Contents/MacOS/Netpane"
+cp "$APP_DIR/Info.plist" "$DIST_APP/Contents/Info.plist"
+cp "$APP_DIR/Resources/"* "$DIST_APP/Contents/Resources/"
+
+# Ad-hoc sign cleanly (or use NETPANE_CODESIGN_IDENTITY if provided).
+SIGN_ID="${NETPANE_CODESIGN_IDENTITY:--}"
+codesign --force --deep --sign "$SIGN_ID" "$DIST_APP"
+
+echo "Done! Built $DIST_APP"
+ls -lh "$DIST_APP/Contents/MacOS/Netpane" "$DIST_APP/Contents/Resources/"

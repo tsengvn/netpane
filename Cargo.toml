@@ -5,6 +5,7 @@ members = [
     "crates/proxy-engine",
     "crates/flow-store",
     "crates/os-sys",
+    "crates/netpane-ffi",
     "bins/cli",
     "apps/desktop/src-tauri",
 ]

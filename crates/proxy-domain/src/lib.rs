@@ -50,11 +50,13 @@ pub use mobile_env::{
     build_terminal_env_bundle, generate_qr_svg, windows_path_to_wsl,
 };
 pub use rules::{
-    BUILTIN_SSL_BYPASS_HOSTS, BlockMode, RuleAction, RuleEntry, RuleSource, RulesSnapshot,
-    ScriptRuleMatch, SslDecision, TrafficDecision, decode_map_local_subpath_segments,
-    evaluate_presorted_script_rules, evaluate_presorted_throttle_rules,
-    evaluate_presorted_traffic_rules, evaluate_ssl_connect, evaluate_traffic_rules,
-    rule_matches_connect_host, validate_map_local_subpath, validate_rule_action,
+    BUILTIN_SSL_BYPASS_HOSTS, BlockMode, MAX_MAP_RESPONSE_BODY_BYTES, RuleAction, RuleEntry,
+    RuleSource, RulesSnapshot, ScriptRuleMatch, SslDecision, TrafficDecision,
+    decode_map_local_subpath_segments, evaluate_presorted_script_rules,
+    evaluate_presorted_throttle_rules, evaluate_presorted_traffic_rules,
+    evaluate_presorted_traffic_rules_with_options, evaluate_ssl_connect,
+    evaluate_ssl_connect_with_map_flag, evaluate_traffic_rules, rule_matches_connect_host,
+    validate_map_local_subpath, validate_rule_action,
 };
 pub use scripting::{ScriptConsoleEntry, ScriptTestRequest, ScriptTestResponse};
 pub use sni::{client_hello_offers_h2, extract_tls_client_hello_sni};
@@ -62,7 +64,7 @@ pub use stream_frames::{
     MAX_FRAME_PREVIEW_BYTES, MAX_SSE_META_BYTES, MAX_WS_MESSAGE_ACCUM_BYTES, SseStreamDecoder,
     StreamDirection, StreamFrameKind, StreamFrameRecord, StreamFramesResponse, WsStreamDecoder,
 };
-pub use sysproxy::{SystemProxyStatus, UpstreamProxyConfig};
+pub use sysproxy::{SystemProxyStatus, UpstreamProxyConfig, UpstreamScheme};
 pub use throttle::{
     MAX_THROTTLE_JITTER_MS, MAX_THROTTLE_LATENCY_MS, NetworkPresetId, ThrottleProfile,
     normalize_throttle_profile, preset_profile, validate_throttle_profile,

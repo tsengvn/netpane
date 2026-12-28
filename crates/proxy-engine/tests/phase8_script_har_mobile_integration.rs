@@ -100,6 +100,7 @@ fn gzip_bytes(input: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     enc.finish()
 }
 
+#[cfg(feature = "scripting")]
 #[tokio::test]
 async fn test_phase8_js_scripting_on_request_on_response_shared_state_and_infinite_loop_guard()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {

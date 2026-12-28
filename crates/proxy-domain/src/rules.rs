@@ -45,11 +45,22 @@ const fn default_true() -> bool {
     true
 }
 
+/// Maximum inline `MapResponse` body size (16 MiB).
+pub const MAX_MAP_RESPONSE_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RuleAction {
     SslInclude,
     SslExclude,
+    MapResponse {
+        #[serde(default = "default_status_200")]
+        status_code: u16,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+        #[serde(default)]
+        body: Vec<u8>,
+    },
     MapLocal {
         local_path: String,
         #[serde(default = "default_status_200")]
@@ -153,6 +164,12 @@ pub enum TrafficDecision {
         rule_id: String,
         mode: BlockMode,
     },
+    MapResponse {
+        rule_id: String,
+        status_code: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    },
     MapLocal {
         rule_id: String,
         local_path: String,
@@ -212,6 +229,17 @@ pub fn validate_rule_action(action: &RuleAction) -> Result<(), &'static str> {
         | RuleAction::SslExclude
         | RuleAction::Allow
         | RuleAction::Block { .. } => Ok(()),
+        RuleAction::MapResponse {
+            status_code, body, ..
+        } => {
+            if !(100..=599).contains(status_code) {
+                return Err("map_response.status_code must be between 100 and 599");
+            }
+            if body.len() > MAX_MAP_RESPONSE_BODY_BYTES {
+                return Err("map_response.body must not exceed 16 MiB");
+            }
+            Ok(())
+        }
         RuleAction::MapLocal {
             local_path,
             status_code,
@@ -320,6 +348,25 @@ pub fn evaluate_ssl_connect(
     host: &str,
     port: u16,
 ) -> SslDecision {
+    evaluate_ssl_connect_with_map_flag(
+        rules,
+        ssl_proxying_enabled,
+        honor_system_bypass,
+        true,
+        host,
+        port,
+    )
+}
+
+#[must_use]
+pub fn evaluate_ssl_connect_with_map_flag(
+    rules: &[RuleEntry],
+    ssl_proxying_enabled: bool,
+    honor_system_bypass: bool,
+    map_rules_enabled: bool,
+    host: &str,
+    port: u16,
+) -> SslDecision {
     let authority = format_connect_authority(host, port);
 
     if !ssl_proxying_enabled {
@@ -353,7 +400,7 @@ pub fn evaluate_ssl_connect(
     }
 
     // Auto-SSL-MITM only when an enabled traffic rule specifies an explicit non-"*" host_glob
-    // matching this host AND needs decrypted HTTP inspection (MapLocal, MapRemote, or
+    // matching this host AND needs decrypted HTTP inspection (MapResponse, MapLocal, MapRemote, or
     // path/method-scoped Block/Allow). Host-wide Allow/Block or host_glob None/"*" never
     // forces unintended global MITM.
     for rule in rules {
@@ -361,7 +408,9 @@ pub fn evaluate_ssl_connect(
             continue;
         }
         let requires_mitm = match &rule.action {
-            RuleAction::MapLocal { .. } | RuleAction::MapRemote { .. } => true,
+            RuleAction::MapResponse { .. }
+            | RuleAction::MapLocal { .. }
+            | RuleAction::MapRemote { .. } => map_rules_enabled,
             RuleAction::Breakpoint {
                 intercept_request,
                 intercept_response,
@@ -598,6 +647,7 @@ fn evaluate_presorted_traffic_rules_impl<T: Borrow<RuleEntry>>(
     presorted_rules: &[T],
     method: &str,
     url: &str,
+    map_rules_enabled: bool,
 ) -> Result<TrafficDecision, String> {
     // 1. Block vs Allow
     let mut allow_rule_id: Option<String> = None;
@@ -621,15 +671,28 @@ fn evaluate_presorted_traffic_rules_impl<T: Borrow<RuleEntry>>(
         }
     }
 
-    // 2. MapLocal vs MapRemote
-    for item in presorted_rules {
-        let rule = item.borrow();
-        if !rule.enabled {
-            continue;
-        }
-        match &rule.action {
-            RuleAction::MapLocal {
-                local_path,
+    // 2. MapResponse / MapLocal / MapRemote (bypassed in 1-click when map_rules_enabled == false)
+    if map_rules_enabled {
+        for item in presorted_rules {
+            let rule = item.borrow();
+            if !rule.enabled {
+                continue;
+            }
+            match &rule.action {
+                RuleAction::MapResponse {
+                    status_code,
+                    headers,
+                    body,
+                } if matches_request(&rule.match_spec, method, url) => {
+                    return Ok(TrafficDecision::MapResponse {
+                        rule_id: rule.id.clone(),
+                        status_code: *status_code,
+                        headers: headers.clone(),
+                        body: body.clone(),
+                    });
+                }
+                RuleAction::MapLocal {
+                    local_path,
                 status_code,
                 headers,
             } if matches_request(&rule.match_spec, method, url) => {
@@ -729,7 +792,8 @@ fn evaluate_presorted_traffic_rules_impl<T: Borrow<RuleEntry>>(
                     dns_spoof_ip,
                 });
             }
-            _ => {}
+                _ => {}
+            }
         }
     }
 
@@ -755,10 +819,21 @@ pub fn evaluate_presorted_traffic_rules(
     method: &str,
     url: &str,
 ) -> Result<TrafficDecision, String> {
-    evaluate_presorted_traffic_rules_impl(presorted_rules, method, url)
+    evaluate_presorted_traffic_rules_impl(presorted_rules, method, url, true)
 }
 
-/// Pure, deterministic traffic rule evaluator for Block/Allow, Map Local, Map Remote, and DNS Spoof.
+/// Evaluate pre-sorted traffic rules with explicit control over whether `MapResponse`,
+/// `MapLocal`, and `MapRemote` rules are active.
+pub fn evaluate_presorted_traffic_rules_with_options(
+    presorted_rules: &[RuleEntry],
+    method: &str,
+    url: &str,
+    map_rules_enabled: bool,
+) -> Result<TrafficDecision, String> {
+    evaluate_presorted_traffic_rules_impl(presorted_rules, method, url, map_rules_enabled)
+}
+
+/// Pure, deterministic traffic rule evaluator for Block/Allow, Map Response, Map Local, Map Remote, and DNS Spoof.
 pub fn evaluate_traffic_rules(
     rules: &[RuleEntry],
     method: &str,
@@ -767,7 +842,7 @@ pub fn evaluate_traffic_rules(
     let mut enabled: Vec<&RuleEntry> = rules.iter().filter(|r| r.enabled).collect();
     // `slice::sort_by_key` is stable: ties in `priority` preserve insertion slice order.
     enabled.sort_by_key(|a| std::cmp::Reverse(a.priority));
-    evaluate_presorted_traffic_rules_impl(&enabled, method, url)
+    evaluate_presorted_traffic_rules_impl(&enabled, method, url, true)
 }
 
 /// Evaluate the highest-priority matching enabled `RuleAction::Throttle` rule against a pre-sorted

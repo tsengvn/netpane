@@ -2621,6 +2621,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "netpane-ffi"
+version = "1.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "flow-store",
+ "os-sys",
+ "proxy-domain",
+ "proxy-engine",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

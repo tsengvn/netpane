@@ -1,3 +1,4 @@
+#[cfg(feature = "qr")]
 use qrcodegen::{QrCode, QrCodeEcc};
 
 pub const MOBILE_PORTAL_URL: &str = "http://proxy.netpane/ssl";
@@ -24,6 +25,8 @@ pub struct TerminalEnvBundle {
 }
 
 /// Generate a crisp, self-contained SVG QR code for `content` using pure-Rust `qrcodegen`.
+/// Returns an empty placeholder SVG when built without the `qr` feature.
+#[cfg(feature = "qr")]
 #[must_use]
 pub fn generate_qr_svg(content: &str) -> String {
     let border: i32 = 4;
@@ -48,6 +51,12 @@ pub fn generate_qr_svg(content: &str) -> String {
          <path d=\"{path_data}\" fill=\"#000000\"/>\
          </svg>"
     )
+}
+
+#[cfg(not(feature = "qr"))]
+#[must_use]
+pub fn generate_qr_svg(_content: &str) -> String {
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"></svg>".to_string()
 }
 
 /// Convert a Windows absolute path (e.g. `C:\Users\Alice\.netpane\ca\root.pem` or `D:/foo/bar`)
@@ -189,6 +198,7 @@ pub fn build_terminal_env_bundle(proxy_port: u16, ca_pem_path: &str) -> Terminal
 mod tests {
     use super::*;
 
+    #[cfg(feature = "qr")]
     #[test]
     fn generates_valid_qr_svg_for_mobile_portal_url() {
         let svg = generate_qr_svg(MOBILE_PORTAL_URL);

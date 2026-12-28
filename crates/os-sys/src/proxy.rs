@@ -12,8 +12,15 @@ use serde::{Deserialize, Serialize};
 use crate::OsSysError;
 
 pub const ENV_OS_PROXY_MOCK_FILE: &str = "NETPANE_OS_PROXY_MOCK_FILE";
+pub const ENV_FORBID_REAL_SYSPROXY: &str = "NETPANE_FORBID_REAL_SYSPROXY";
 pub const SYSTEM_PROXY_JOURNAL_FILENAME: &str = "system-proxy-journal.json";
 pub const DEFAULT_PROXY_BYPASS: &str = "<local>;localhost;127.0.0.1;[::1]";
+
+fn is_real_sysproxy_forbidden() -> bool {
+    std::env::var(ENV_FORBID_REAL_SYSPROXY)
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -172,6 +179,12 @@ impl ProxyBackend {
             }
             #[cfg(windows)]
             Self::WindowsWinInet => {
+                if is_real_sysproxy_forbidden() {
+                    return Err(OsSysError::CommandFailed(
+                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
+                            .to_string(),
+                    ));
+                }
                 let state = OsProxyState {
                     enabled: true,
                     server: Some(endpoint),
@@ -181,7 +194,15 @@ impl ProxyBackend {
                 crate::windows::apply_wininet_proxy_state(&state)
             }
             #[cfg(target_os = "macos")]
-            Self::MacOsNetworkSetup => crate::macos::enable_macos_proxy_all_services(host, port),
+            Self::MacOsNetworkSetup => {
+                if is_real_sysproxy_forbidden() {
+                    return Err(OsSysError::CommandFailed(
+                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
+                            .to_string(),
+                    ));
+                }
+                crate::macos::enable_macos_proxy_all_services(host, port)
+            }
             #[cfg(not(any(windows, target_os = "macos")))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy enable")),
         }
@@ -196,9 +217,25 @@ impl ProxyBackend {
         match self {
             Self::MockFile(path) => write_mock_proxy_state(path, previous),
             #[cfg(windows)]
-            Self::WindowsWinInet => crate::windows::apply_wininet_proxy_state(previous),
+            Self::WindowsWinInet => {
+                if is_real_sysproxy_forbidden() {
+                    return Err(OsSysError::CommandFailed(
+                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
+                            .to_string(),
+                    ));
+                }
+                crate::windows::apply_wininet_proxy_state(previous)
+            }
             #[cfg(target_os = "macos")]
-            Self::MacOsNetworkSetup => crate::macos::restore_macos_proxy_snapshot(macos_services),
+            Self::MacOsNetworkSetup => {
+                if is_real_sysproxy_forbidden() {
+                    return Err(OsSysError::CommandFailed(
+                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
+                            .to_string(),
+                    ));
+                }
+                crate::macos::restore_macos_proxy_snapshot(macos_services)
+            }
             #[cfg(not(any(windows, target_os = "macos")))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy restore")),
         }
@@ -213,12 +250,26 @@ impl ProxyBackend {
             }
             #[cfg(windows)]
             Self::WindowsWinInet => {
+                if is_real_sysproxy_forbidden() {
+                    return Err(OsSysError::CommandFailed(
+                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
+                            .to_string(),
+                    ));
+                }
                 let mut current = crate::windows::read_wininet_proxy_state()?;
                 current.enabled = false;
                 crate::windows::apply_wininet_proxy_state(&current)
             }
             #[cfg(target_os = "macos")]
-            Self::MacOsNetworkSetup => crate::macos::disable_macos_proxy_all_services(),
+            Self::MacOsNetworkSetup => {
+                if is_real_sysproxy_forbidden() {
+                    return Err(OsSysError::CommandFailed(
+                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
+                            .to_string(),
+                    ));
+                }
+                crate::macos::disable_macos_proxy_all_services()
+            }
             #[cfg(not(any(windows, target_os = "macos")))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy disable")),
         }
@@ -279,6 +330,7 @@ pub fn enable_system_proxy(
             .as_deref()
             .is_some_and(|s| is_self_proxy_endpoint(s, listen_port));
 
+    let mut wrote_new_journal = false;
     let (chained_upstream, detail) = if points_to_self {
         // Self-poison guard: if a valid pre-Netpane journal already exists, NEVER overwrite it.
         if let Ok(Some(existing_journal)) = read_journal(&journal_path) {
@@ -305,6 +357,7 @@ pub fn enable_system_proxy(
                 created_at_ms: now_unix_ms(),
             };
             write_json_atomic(&journal_path, &clean_journal)?;
+            wrote_new_journal = true;
             (
                 None,
                 format!(
@@ -328,6 +381,7 @@ pub fn enable_system_proxy(
             created_at_ms: now_unix_ms(),
         };
         write_json_atomic(&journal_path, &journal)?;
+        wrote_new_journal = true;
         let msg = match &chained {
             Some(up) => format!(
                 "System proxy enabled at {listen_endpoint} (chaining upstream {})",
@@ -338,7 +392,12 @@ pub fn enable_system_proxy(
         (chained, msg)
     };
 
-    backend.apply_netpane_proxy(listen_host, listen_port)?;
+    if let Err(err) = backend.apply_netpane_proxy(listen_host, listen_port) {
+        if wrote_new_journal {
+            let _ = fs::remove_file(&journal_path);
+        }
+        return Err(err);
+    }
 
     Ok(SystemProxyStatus {
         enabled: true,
@@ -853,24 +912,15 @@ mod tests {
     fn parses_proxy_server_endpoints_and_detects_self_endpoints() {
         assert_eq!(
             parse_proxy_server_endpoint("127.0.0.1:8888"),
-            Some(UpstreamProxyConfig {
-                host: "127.0.0.1".to_string(),
-                port: 8888,
-            })
+            Some(UpstreamProxyConfig::new_http("127.0.0.1", 8888))
         );
         assert_eq!(
             parse_proxy_server_endpoint("https=sec.corp:8443;http=corp.local:3128"),
-            Some(UpstreamProxyConfig {
-                host: "corp.local".to_string(),
-                port: 3128,
-            })
+            Some(UpstreamProxyConfig::new_http("corp.local", 3128))
         );
         assert_eq!(
             parse_proxy_server_endpoint("https=sec.corp:8443"),
-            Some(UpstreamProxyConfig {
-                host: "sec.corp".to_string(),
-                port: 8443,
-            })
+            Some(UpstreamProxyConfig::new_http("sec.corp", 8443))
         );
 
         assert!(is_self_proxy_endpoint("127.0.0.1:9090", 9090));
@@ -904,10 +954,7 @@ mod tests {
         assert_eq!(status.listen_endpoint, "127.0.0.1:9090");
         assert_eq!(
             status.chained_upstream,
-            Some(UpstreamProxyConfig {
-                host: "127.0.0.1".to_string(),
-                port: 8888,
-            })
+            Some(UpstreamProxyConfig::new_http("127.0.0.1", 8888))
         );
 
         let after_enable = read_mock_proxy_state(&mock_file)?;
@@ -922,10 +969,7 @@ mod tests {
         assert!(status_again.enabled);
         assert_eq!(
             status_again.chained_upstream,
-            Some(UpstreamProxyConfig {
-                host: "127.0.0.1".to_string(),
-                port: 8888,
-            })
+            Some(UpstreamProxyConfig::new_http("127.0.0.1", 8888))
         );
 
         // Disable restores exact corporate state and deletes journal

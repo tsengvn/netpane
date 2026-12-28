@@ -1,13 +1,17 @@
+pub mod app_radar;
 pub mod compose;
 pub mod control;
 pub mod interceptors;
 pub mod mcp;
 pub mod mobile;
+pub mod probe;
 pub mod proxy;
+pub mod rules_persist;
 pub mod rules_table;
 pub mod sysproxy;
 pub mod tee_body;
 pub mod tls;
+pub mod upstream;
 pub mod wire_headers;
 pub mod ws_sse;
 
@@ -79,6 +83,7 @@ pub struct ProxyServerConfig {
     pub ssl_keylog_file: Option<PathBuf>,
     pub insecure_upstream: bool,
     pub upstream_proxy: Option<UpstreamProxyConfig>,
+    pub enable_control_listener: bool,
 }
 
 impl Default for ProxyServerConfig {
@@ -97,6 +102,7 @@ impl Default for ProxyServerConfig {
             ssl_keylog_file: None,
             insecure_upstream: false,
             upstream_proxy: None,
+            enable_control_listener: true,
         }
     }
 }
@@ -159,7 +165,7 @@ struct BoundListeners {
     ipv4_addr: SocketAddr,
     ipv6_listener: Option<TcpListener>,
     ipv6_addr: Option<SocketAddr>,
-    control_listener: TcpListener,
+    control_listener: Option<TcpListener>,
     control_addr: SocketAddr,
 }
 
@@ -191,7 +197,15 @@ async fn bind_all_listeners(
         (None, None)
     };
 
-    let (control_listener, control_addr) = bind_control_listener(config.control_port).await?;
+    let (control_listener, control_addr) = if config.enable_control_listener {
+        let (listener, addr) = bind_control_listener(config.control_port).await?;
+        (Some(listener), addr)
+    } else {
+        (
+            None,
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)),
+        )
+    };
 
     Ok(BoundListeners {
         ipv4_listener,
@@ -292,14 +306,19 @@ impl ProxyServer {
             started_at_ms,
         };
 
-        let runtime_file = write_runtime_discovery_atomic(&runtime_dir, &discovery)?;
+        let runtime_file = if config.enable_control_listener {
+            write_runtime_discovery_atomic(&runtime_dir, &discovery)?
+        } else {
+            runtime_dir.join("runtime.json")
+        };
 
         let (event_tx, _event_rx) = broadcast::channel(4096);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let configured_upstream_proxy = config.upstream_proxy;
+        let user_upstream_proxy =
+            ArcSwapOption::new(config.upstream_proxy.clone().map(Arc::new));
         let active_upstream_proxy =
-            ArcSwapOption::new(configured_upstream_proxy.clone().map(Arc::new));
+            ArcSwapOption::new(config.upstream_proxy.map(Arc::new));
         let system_proxy = Arc::new(SystemProxyManager::new(
             runtime_dir.clone(),
             "127.0.0.1".to_string(),
@@ -320,12 +339,14 @@ impl ProxyServer {
             upstream_tls_config_h1,
             key_log,
             upstream_pool,
-            configured_upstream_proxy,
+            user_upstream_proxy,
             active_upstream_proxy,
             system_proxy,
             pins,
             unknown_ca_hosts: Mutex::new(Vec::new()),
             capture_paused: AtomicBool::new(false),
+            app_radar_enabled: AtomicBool::new(false),
+            app_radar: Arc::new(app_radar::AppRadarTracker::new()),
             proxy_ipv4_addr: bound.ipv4_addr,
             proxy_ipv6_addr: bound.ipv6_addr,
             control_addr: bound.control_addr,
@@ -354,11 +375,13 @@ impl ProxyServer {
             )));
         }
 
-        tasks.push(tokio::spawn(run_control_listener(
-            bound.control_listener,
-            Arc::clone(&state),
-            shutdown_rx,
-        )));
+        if let Some(control_listener) = bound.control_listener {
+            tasks.push(tokio::spawn(run_control_listener(
+                control_listener,
+                Arc::clone(&state),
+                shutdown_rx,
+            )));
+        }
 
         Ok(Self {
             discovery,
@@ -468,6 +491,62 @@ impl ProxyServer {
             .active_upstream_proxy
             .load_full()
             .map(|arc| (*arc).clone())
+    }
+
+    /// Hot-swap the user-selected upstream proxy (`HTTP`, `HTTPS`, `SOCKS5`, or `SOCKS5h`)
+    /// without restarting the proxy listener. Clears pooled upstream sockets immediately.
+    pub fn set_upstream_proxy(&self, config: Option<UpstreamProxyConfig>) {
+        self.state.set_upstream_proxy(config);
+    }
+
+    #[must_use]
+    pub fn map_rules_enabled(&self) -> bool {
+        self.state.rules.map_rules_enabled()
+    }
+
+    pub fn set_map_rules_enabled(&self, enabled: bool) -> RulesSnapshot {
+        self.state.rules.set_map_rules_enabled(enabled)
+    }
+
+    #[must_use]
+    pub fn active_map_rule_count(&self) -> usize {
+        self.state.rules.active_map_rule_count()
+    }
+
+    pub fn persist_rules(&self) -> Result<(), std::io::Error> {
+        let snap = self.state.rules.snapshot();
+        rules_persist::save_rules_atomic(&self.state.runtime_dir, &snap.rules)
+    }
+
+    #[must_use]
+    pub fn is_app_radar_enabled(&self) -> bool {
+        self.state
+            .app_radar_enabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn set_app_radar_enabled(&self, enabled: bool) {
+        self.state
+            .app_radar_enabled
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        if !enabled {
+            self.state.app_radar.clear();
+        }
+    }
+
+    #[must_use]
+    pub fn app_radar_snapshot(&self) -> Vec<app_radar::AppRadarEntry> {
+        if !self.is_app_radar_enabled() {
+            return Vec::new();
+        }
+        self.state.app_radar.snapshot_and_tick()
+    }
+
+    pub async fn probe_proxy(
+        config: &UpstreamProxyConfig,
+        opts: &probe::ProbeOptions,
+    ) -> probe::ProbeResult {
+        probe::probe_proxy(config, opts).await
     }
 
     #[must_use]

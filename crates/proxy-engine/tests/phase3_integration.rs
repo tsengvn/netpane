@@ -331,10 +331,10 @@ async fn chains_http_and_mitm_https_through_corporate_upstream_proxy_and_decodes
             action: RuleAction::SslInclude,
         }],
         insecure_upstream: true,
-        upstream_proxy: Some(UpstreamProxyConfig {
-            host: "127.0.0.1".to_string(),
-            port: corp_proxy_addr.port(),
-        }),
+        upstream_proxy: Some(UpstreamProxyConfig::new_http(
+            "127.0.0.1",
+            corp_proxy_addr.port(),
+        )),
         ..ProxyServerConfig::default()
     })
     .await?;

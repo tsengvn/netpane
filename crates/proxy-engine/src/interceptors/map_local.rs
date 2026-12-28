@@ -97,6 +97,86 @@ pub fn forbidden_traversal_outcome(reason: &str, downstream_is_h2: bool) -> MapL
     )
 }
 
+/// Serve an inline `RuleAction::MapResponse` body immediately with configurable status code
+/// and headers, defaulting `Content-Type: application/json; charset=utf-8` when omitted and
+/// handling `HEAD` properly.
+#[must_use]
+pub fn execute_map_response(
+    status_code: u16,
+    custom_headers: &[(String, String)],
+    body: &[u8],
+    is_head: bool,
+    downstream_is_h2: bool,
+) -> MapLocalOutcome {
+    let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
+    let body_bytes = Bytes::copy_from_slice(body);
+    let mut resp = if is_head {
+        Response::new(ProxyBody::empty())
+    } else {
+        Response::new(ProxyBody::full(body_bytes.clone()))
+    };
+    *resp.status_mut() = status;
+    *resp.version_mut() = if downstream_is_h2 {
+        Version::HTTP_2
+    } else {
+        Version::HTTP_11
+    };
+
+    let mut response_headers: Vec<(String, String)> = Vec::with_capacity(custom_headers.len() + 2);
+    let mut has_content_type = false;
+    let mut has_content_length = false;
+    let mut content_type: Option<String> = None;
+
+    for (k, v) in custom_headers {
+        let lower = k.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "connection" | "transfer-encoding" | "keep-alive" | "proxy-connection"
+        ) {
+            continue;
+        }
+        if lower == "content-type" {
+            has_content_type = true;
+            content_type = Some(v.clone());
+        } else if lower == "content-length" {
+            has_content_length = true;
+        }
+        if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v))
+        {
+            resp.headers_mut().append(name, val);
+            response_headers.push((k.clone(), v.clone()));
+        }
+    }
+
+    if !has_content_type {
+        let default_ct = "application/json; charset=utf-8".to_string();
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+        response_headers.push(("content-type".to_string(), default_ct.clone()));
+        content_type = Some(default_ct);
+    }
+
+    if !has_content_length {
+        let len_str = body_bytes.len().to_string();
+        if let Ok(len_val) = HeaderValue::from_str(&len_str) {
+            resp.headers_mut().insert(header::CONTENT_LENGTH, len_val);
+            response_headers.push(("content-length".to_string(), len_str));
+        }
+    }
+
+    MapLocalOutcome {
+        response: resp,
+        status_code: status.as_u16(),
+        response_headers,
+        content_type,
+        body_bytes,
+        effective_upstream_url: Some("mock://inline".to_string()),
+        error: None,
+    }
+}
+
 /// Serve a local file or directory mapping asynchronously with path-traversal containment,
 /// extension-based `Content-Type` inference, and custom header overrides.
 pub async fn execute_map_local(

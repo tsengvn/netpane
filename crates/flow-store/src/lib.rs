@@ -193,6 +193,7 @@ struct ColumnarFlows {
     parent_flow_ids: VecDeque<Option<u64>>,
     stream_kinds: VecDeque<Option<String>>,
     stream_frame_counts: VecDeque<u32>,
+    client_pids: VecDeque<Option<u32>>,
     req_spans: VecDeque<BodyRecord>,
     res_spans: VecDeque<BodyRecord>,
     details: VecDeque<FlowExtraDetail>,
@@ -237,6 +238,7 @@ impl ColumnarFlows {
             parent_flow_ids: VecDeque::with_capacity(cap),
             stream_kinds: VecDeque::with_capacity(cap),
             stream_frame_counts: VecDeque::with_capacity(cap),
+            client_pids: VecDeque::with_capacity(cap),
             req_spans: VecDeque::with_capacity(cap),
             res_spans: VecDeque::with_capacity(cap),
             details: VecDeque::with_capacity(cap),
@@ -315,6 +317,7 @@ impl ColumnarFlows {
             self.parent_flow_ids.pop_front();
             self.stream_kinds.pop_front();
             self.stream_frame_counts.pop_front();
+            self.client_pids.pop_front();
             self.req_spans.pop_front();
             self.res_spans.pop_front();
             self.details.pop_front();
@@ -354,6 +357,7 @@ impl ColumnarFlows {
             parent_flow_id: *self.parent_flow_ids.get(idx)?,
             stream_kind: self.stream_kinds.get(idx)?.clone(),
             stream_frame_count: *self.stream_frame_counts.get(idx)?,
+            client_pid: *self.client_pids.get(idx)?,
         })
     }
 
@@ -385,6 +389,7 @@ impl ColumnarFlows {
         self.parent_flow_ids.clear();
         self.stream_kinds.clear();
         self.stream_frame_counts.clear();
+        self.client_pids.clear();
         self.req_spans.clear();
         self.res_spans.clear();
         self.details.clear();
@@ -493,6 +498,7 @@ impl FlowStore {
         guard.parent_flow_ids.push_back(None);
         guard.stream_kinds.push_back(None);
         guard.stream_frame_counts.push_back(0);
+        guard.client_pids.push_back(None);
         guard.req_spans.push_back(BodyRecord {
             content_encoding: input.request_content_encoding,
             ..BodyRecord::default()
@@ -717,6 +723,23 @@ impl FlowStore {
             }
         }
         true
+    }
+
+    /// Attach the client process ID (`AppRadar` attribution) to an existing flow.
+    pub fn set_flow_client_pid(&self, id: FlowId, client_pid: Option<u32>) -> bool {
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(idx) = guard.index_of(id) else {
+            return false;
+        };
+        if let Some(slot) = guard.client_pids.get_mut(idx) {
+            *slot = client_pid;
+            let seq = guard.bump_seq_for(id);
+            if let Some(seq_slot) = guard.updated_seqs.get_mut(idx) {
+                *seq_slot = seq;
+            }
+            return true;
+        }
+        false
     }
 
     /// Read stored stream frames for `id` with `frame.seq > since_seq`, capped at `limit`
@@ -1833,6 +1856,7 @@ impl FlowStore {
         guard.parent_flow_ids.push_back(None);
         guard.stream_kinds.push_back(None);
         guard.stream_frame_counts.push_back(0);
+        guard.client_pids.push_back(None);
         guard.req_spans.push_back(BodyRecord::default());
         guard.res_spans.push_back(BodyRecord::default());
         guard.details.push_back(FlowExtraDetail {

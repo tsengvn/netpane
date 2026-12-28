@@ -3,5 +3,9 @@ pub mod breakpoints;
 pub mod dns_spoof;
 pub mod map_local;
 pub mod map_remote;
+#[cfg(feature = "scripting")]
+pub mod script_js;
+#[cfg(not(feature = "scripting"))]
+#[path = "script_js_stub.rs"]
 pub mod script_js;
 pub mod throttle;

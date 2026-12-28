@@ -26,6 +26,18 @@ Fast, pure-Rust HTTP/1.1, HTTP/2, TLS 1.3, WebSocket & SSE debugging proxy for m
 
 </div>
 
+## Native macOS app (preview)
+
+Netpane also ships a native SwiftUI menu bar app and Split Studio for macOS 15 and later. It gives you quick system proxy switching, a SOCKS5/SOCKS5h Keychain vault with latency and exit IP testing, one-click Map Response rules, optional per-app network monitoring, and crash-safe proxy rollback.
+
+<img src="docs/screenshots/macos-native/02_split_studio.png" alt="Netpane Native macOS Split Studio" width="100%" />
+
+See [`macos/NetpaneApp/README.md`](macos/NetpaneApp/README.md) for screenshots, keyboard shortcuts, and build steps, or build and launch it from the repo root:
+
+```bash
+./macos/NetpaneApp/scripts/build_app.sh && open dist/Netpane.app
+```
+
 ## Highlights
 
 - **Pure-Rust TLS 1.3 & HTTP/2 MITM** — `ring` + `rcgen` ECDSA P-256, `~39 µs` singleflight cert cache, zero C `*-sys` crates.

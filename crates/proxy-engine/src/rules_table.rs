@@ -6,8 +6,9 @@ use proxy_domain::{
     BUILTIN_SSL_BYPASS_HOSTS, BlockMode, BreakpointMatchResult, RuleAction, RuleEntry, RuleSource,
     RulesSnapshot, ScriptRuleMatch, SslDecision, ThrottleProfile, TrafficDecision,
     evaluate_presorted_breakpoint_rules, evaluate_presorted_script_rules,
-    evaluate_presorted_throttle_rules, evaluate_presorted_traffic_rules, evaluate_ssl_connect,
-    normalize_throttle_profile, rule_matches_connect_host, validate_rule_action,
+    evaluate_presorted_throttle_rules, evaluate_presorted_traffic_rules_with_options,
+    evaluate_ssl_connect_with_map_flag, normalize_throttle_profile, rule_matches_connect_host,
+    validate_rule_action,
 };
 
 pub const MAX_RULES: usize = 4_096;
@@ -36,11 +37,13 @@ pub fn validate_rule_entry(rule: &RuleEntry) -> Result<(), &'static str> {
 pub struct CompiledRuleTable {
     pub ssl_proxying_enabled: bool,
     pub honor_system_bypass: bool,
+    pub map_rules_enabled: bool,
     pub rules: Vec<RuleEntry>,
     pub has_breakpoint_rules: bool,
     pub has_throttle_rules: bool,
     pub has_script_rules: bool,
     pub active_mcp_mock_count: usize,
+    pub active_map_rule_count: usize,
     enabled_rules: Vec<RuleEntry>,
 }
 
@@ -49,6 +52,16 @@ impl CompiledRuleTable {
     pub fn new(
         ssl_proxying_enabled: bool,
         honor_system_bypass: bool,
+        rules: Vec<RuleEntry>,
+    ) -> Self {
+        Self::new_with_map_flag(ssl_proxying_enabled, honor_system_bypass, true, rules)
+    }
+
+    #[must_use]
+    pub fn new_with_map_flag(
+        ssl_proxying_enabled: bool,
+        honor_system_bypass: bool,
+        map_rules_enabled: bool,
         mut rules: Vec<RuleEntry>,
     ) -> Self {
         sort_rules_desc(&mut rules);
@@ -79,24 +92,38 @@ impl CompiledRuleTable {
             .iter()
             .filter(|r| r.source == RuleSource::Mcp)
             .count();
+        let active_map_rule_count = enabled_rules
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.action,
+                    RuleAction::MapResponse { .. }
+                        | RuleAction::MapLocal { .. }
+                        | RuleAction::MapRemote { .. }
+                )
+            })
+            .count();
         Self {
             ssl_proxying_enabled,
             honor_system_bypass,
+            map_rules_enabled,
             rules,
             has_breakpoint_rules,
             has_throttle_rules,
             has_script_rules,
             active_mcp_mock_count,
+            active_map_rule_count,
             enabled_rules,
         }
     }
 
     #[must_use]
     pub fn evaluate_ssl_connect(&self, host: &str, port: u16) -> SslDecision {
-        evaluate_ssl_connect(
+        evaluate_ssl_connect_with_map_flag(
             &self.rules,
             self.ssl_proxying_enabled,
             self.honor_system_bypass,
+            self.map_rules_enabled,
             host,
             port,
         )
@@ -148,7 +175,12 @@ impl CompiledRuleTable {
         method: &str,
         url: &str,
     ) -> Result<TrafficDecision, String> {
-        evaluate_presorted_traffic_rules(&self.enabled_rules, method, url)
+        evaluate_presorted_traffic_rules_with_options(
+            &self.enabled_rules,
+            method,
+            url,
+            self.map_rules_enabled,
+        )
     }
 
     /// Evaluate live breakpoint rules against pre-sorted enabled rules (respecting `Block` vs `Allow`).
@@ -223,9 +255,10 @@ impl CompiledRuleTable {
     pub fn has_traffic_rule_for_host(&self, host: &str, port: u16) -> bool {
         self.enabled_rules.iter().any(|rule| {
             let is_relevant = match &rule.action {
-                RuleAction::MapLocal { .. }
-                | RuleAction::MapRemote { .. }
-                | RuleAction::Block { .. }
+                RuleAction::MapResponse { .. }
+                | RuleAction::MapLocal { .. }
+                | RuleAction::MapRemote { .. } => self.map_rules_enabled,
+                RuleAction::Block { .. }
                 | RuleAction::Allow
                 | RuleAction::Breakpoint { .. }
                 | RuleAction::Script { .. } => true,
@@ -370,6 +403,34 @@ impl RuleTableStore {
         self.current.load().active_mcp_mock_count
     }
 
+    #[must_use]
+    pub fn active_map_rule_count(&self) -> usize {
+        self.current.load().active_map_rule_count
+    }
+
+    #[must_use]
+    pub fn map_rules_enabled(&self) -> bool {
+        self.current.load().map_rules_enabled
+    }
+
+    /// Atomically enable or bypass all `MapResponse`/`MapLocal`/`MapRemote` rules without deleting them.
+    pub fn set_map_rules_enabled(&self, enabled: bool) -> RulesSnapshot {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let old = self.current.load_full();
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
+            old.ssl_proxying_enabled,
+            old.honor_system_bypass,
+            enabled,
+            old.rules.clone(),
+        ));
+        let snap = next.to_snapshot();
+        self.current.store(next);
+        snap
+    }
+
     /// Lock-free evaluation on a single host.
     #[must_use]
     pub fn evaluate_ssl_connect(&self, host: &str, port: u16) -> SslDecision {
@@ -501,9 +562,10 @@ impl RuleTableStore {
             }
             next_rules.push(rule);
         }
-        let next = Arc::new(CompiledRuleTable::new(
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
             old.ssl_proxying_enabled,
             old.honor_system_bypass,
+            old.map_rules_enabled,
             next_rules,
         ));
         let snap = next.to_snapshot();
@@ -527,9 +589,10 @@ impl RuleTableStore {
             .unwrap_or_else(PoisonError::into_inner);
         let old = self.current.load_full();
         let next_rules: Vec<RuleEntry> = old.rules.iter().filter(|r| r.id != id).cloned().collect();
-        let next = Arc::new(CompiledRuleTable::new(
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
             old.ssl_proxying_enabled,
             old.honor_system_bypass,
+            old.map_rules_enabled,
             next_rules,
         ));
         let snap = next.to_snapshot();
@@ -568,9 +631,10 @@ impl RuleTableStore {
             }
             next_rules.push(rule);
         }
-        let next = Arc::new(CompiledRuleTable::new(
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
             old.ssl_proxying_enabled,
             old.honor_system_bypass,
+            old.map_rules_enabled,
             next_rules,
         ));
         let snap = next.to_snapshot();
@@ -600,9 +664,10 @@ impl RuleTableStore {
         }
         existing.enabled = enabled;
         let updated = existing.clone();
-        let next = Arc::new(CompiledRuleTable::new(
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
             old.ssl_proxying_enabled,
             old.honor_system_bypass,
+            old.map_rules_enabled,
             next_rules,
         ));
         self.current.store(next);
@@ -629,9 +694,10 @@ impl RuleTableStore {
         }
         let removed = existing.clone();
         let next_rules: Vec<RuleEntry> = old.rules.iter().filter(|r| r.id != id).cloned().collect();
-        let next = Arc::new(CompiledRuleTable::new(
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
             old.ssl_proxying_enabled,
             old.honor_system_bypass,
+            old.map_rules_enabled,
             next_rules,
         ));
         let snap = next.to_snapshot();
@@ -659,9 +725,10 @@ impl RuleTableStore {
                 kept.push(rule.clone());
             }
         }
-        let next = Arc::new(CompiledRuleTable::new(
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
             old.ssl_proxying_enabled,
             old.honor_system_bypass,
+            old.map_rules_enabled,
             kept,
         ));
         let snap = next.to_snapshot();
@@ -680,10 +747,29 @@ impl RuleTableStore {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let old = self.current.load_full();
-        let next = Arc::new(CompiledRuleTable::new(
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
             ssl_proxying_enabled.unwrap_or(old.ssl_proxying_enabled),
             honor_system_bypass.unwrap_or(old.honor_system_bypass),
+            old.map_rules_enabled,
             old.rules.clone(),
+        ));
+        let snap = next.to_snapshot();
+        self.current.store(next);
+        snap
+    }
+
+    /// Atomically replace all user rules (e.g., on startup load from `rules.json`).
+    pub fn replace_rules(&self, rules: Vec<RuleEntry>) -> RulesSnapshot {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let old = self.current.load_full();
+        let next = Arc::new(CompiledRuleTable::new_with_map_flag(
+            old.ssl_proxying_enabled,
+            old.honor_system_bypass,
+            old.map_rules_enabled,
+            rules,
         ));
         let snap = next.to_snapshot();
         self.current.store(next);

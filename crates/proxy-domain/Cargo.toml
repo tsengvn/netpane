@@ -4,9 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["qr"]
+qr = ["dep:qrcodegen"]
+
 [dependencies]
 base64 = { workspace = true }
-qrcodegen = { workspace = true }
+qrcodegen = { workspace = true, optional = true }
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -311,6 +311,7 @@ pub struct ResponseFinishCtx {
     pub dns_connect_ms: Option<u64>,
     pub ttfb_ms: Option<u64>,
     pub status_code: u16,
+    pub app_radar: Option<Arc<crate::app_radar::AppRadarTracker>>,
     pub event_tx: broadcast::Sender<FlowRowSummary>,
 }
 
@@ -332,6 +333,15 @@ fn finish_response(ctx: ResponseFinishCtx, error: Option<String>) {
         error,
         failed,
     ) {
+        if let Some(ref tracker) = ctx.app_radar
+            && let Some(pid) = summary.client_pid
+        {
+            tracker.record_flow_bytes(
+                pid,
+                summary.req_body_bytes.max(1),
+                summary.res_body_bytes.max(1),
+            );
+        }
         let _ = ctx.event_tx.send(summary);
     }
 }

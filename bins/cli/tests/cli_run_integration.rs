@@ -288,10 +288,7 @@ fn netpane_watchdog_restores_corporate_proxy_within_500ms_on_hard_kill()
     assert!(status.watchdog_active, "watchdog must be active");
     assert_eq!(
         status.chained_upstream,
-        Some(UpstreamProxyConfig {
-            host: "127.0.0.1".to_string(),
-            port: 8888,
-        })
+        Some(UpstreamProxyConfig::new_http("127.0.0.1", 8888))
     );
     assert!(journal_file.exists(), "journal must exist after enable");
 

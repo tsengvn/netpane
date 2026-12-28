@@ -4,10 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["scripting"]
+scripting = ["dep:boa_engine"]
+
 [dependencies]
 arc-swap = { workspace = true }
 base64 = { workspace = true }
-boa_engine = { workspace = true }
+boa_engine = { workspace = true, optional = true }
 bytes = { workspace = true }
 flate2 = { workspace = true }
 flow-store = { workspace = true }

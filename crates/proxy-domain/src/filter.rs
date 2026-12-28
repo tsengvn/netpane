@@ -574,6 +574,7 @@ mod tests {
             parent_flow_id: None,
             stream_kind: None,
             stream_frame_count: 0,
+            client_pid: None,
         }
     }
 
