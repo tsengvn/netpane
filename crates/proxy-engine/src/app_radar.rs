@@ -146,12 +146,7 @@ pub fn find_loopback_tcp_owner_pid(client_port: u16, proxy_port: u16) -> Option<
     const OFFSET_INSI_LPORT: usize = OFFSET_INSI + 4;
 
     unsafe extern "C" {
-        fn proc_listpids(
-            kind: u32,
-            typeinfo: u32,
-            buffer: *mut c_void,
-            buffersize: i32,
-        ) -> i32;
+        fn proc_listpids(kind: u32, typeinfo: u32, buffer: *mut c_void, buffersize: i32) -> i32;
         fn proc_pidinfo(
             pid: i32,
             flavor: i32,
@@ -271,14 +266,10 @@ pub fn find_loopback_tcp_owner_pid(client_port: u16, proxy_port: u16) -> Option<
             if kind != SOCKINFO_TCP {
                 continue;
             }
-            let insi_fport = u16::from_be_bytes([
-                sock_buf[OFFSET_INSI_FPORT],
-                sock_buf[OFFSET_INSI_FPORT + 1],
-            ]);
-            let insi_lport = u16::from_be_bytes([
-                sock_buf[OFFSET_INSI_LPORT],
-                sock_buf[OFFSET_INSI_LPORT + 1],
-            ]);
+            let insi_fport =
+                u16::from_be_bytes([sock_buf[OFFSET_INSI_FPORT], sock_buf[OFFSET_INSI_FPORT + 1]]);
+            let insi_lport =
+                u16::from_be_bytes([sock_buf[OFFSET_INSI_LPORT], sock_buf[OFFSET_INSI_LPORT + 1]]);
             if insi_lport == client_port && insi_fport == proxy_port {
                 return true;
             }

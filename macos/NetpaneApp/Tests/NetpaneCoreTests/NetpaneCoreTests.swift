@@ -6,11 +6,11 @@ import Testing
 struct ProxyURIParserTests {
     @Test("Parses socks5h with percent-encoded credentials and label fragment")
     func parsesSocks5hWithAuthAndFragment() throws {
-        let parsed = try ProxyURIParser.parse("socks5h://hien:p%40ss%3A1@103.28.54.12:1080#SG-Fast")
+        let parsed = try ProxyURIParser.parse("socks5h://alice:p%40ss%3A1@198.51.100.12:1080#SG-Fast")
         #expect(parsed.scheme == .socks5h)
-        #expect(parsed.host == "103.28.54.12")
+        #expect(parsed.host == "198.51.100.12")
         #expect(parsed.port == 1080)
-        #expect(parsed.username == "hien")
+        #expect(parsed.username == "alice")
         #expect(parsed.password == "p@ss:1")
         #expect(parsed.label == "SG-Fast")
         #expect(parsed.scheme.isRemoteDNS == true)
@@ -27,9 +27,9 @@ struct ProxyURIParserTests {
 
     @Test("Masks password cleanly in display URI")
     func masksPassword() {
-        let masked = ProxyURIParser.maskPassword(in: "socks5://alice:supersecret@10.0.0.5:1080#Office")
+        let masked = ProxyURIParser.maskPassword(in: "socks5://alice:supersecret@203.0.113.5:1080#Office")
         #expect(!masked.contains("supersecret"))
-        #expect(masked.contains("alice:••••••••@10.0.0.5:1080#Office"))
+        #expect(masked.contains("alice:••••••••@203.0.113.5:1080#Office"))
     }
 
     @Test("Rejects invalid schemes, missing port, and zero port")
@@ -53,7 +53,7 @@ struct ProfileVaultTests {
         let secretStore = InMemorySecretStore()
         let vault = ProfileVault(metadataURL: metaURL, secretStore: secretStore)
 
-        let profile = ProxyProfile(name: "SG-Fast", scheme: .socks5h, host: "103.28.54.12", port: 1080, username: "hien")
+        let profile = ProxyProfile(name: "SG-Fast", scheme: .socks5h, host: "198.51.100.12", port: 1080, username: "alice")
         let saved = try vault.upsert(profile, password: "TopSecretPassword123!")
         #expect(saved.hasPassword == true)
 
@@ -63,7 +63,7 @@ struct ProfileVaultTests {
 
         let dto = vault.resolveDTO(for: saved)
         #expect(dto.password == "TopSecretPassword123!")
-        #expect(dto.username == "hien")
+        #expect(dto.username == "alice")
 
         try vault.delete(id: saved.id)
         #expect(try secretStore.get(account: saved.id.uuidString) == nil)

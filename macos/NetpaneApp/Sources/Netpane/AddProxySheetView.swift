@@ -22,12 +22,12 @@ struct AddProxySheetView: View {
     init(state: AppState, prefillDemo: Bool = false) {
         self.state = state
         if prefillDemo {
-            _uriInput = State(initialValue: "socks5h://hien:••••••••@103.28.54.12:1080#SG-Fast")
+            _uriInput = State(initialValue: "socks5h://alice:••••••••@198.51.100.12:1080#SG-Fast")
             _profileName = State(initialValue: "SG-Fast SOCKS5")
             _scheme = State(initialValue: .socks5h)
-            _host = State(initialValue: "103.28.54.12")
+            _host = State(initialValue: "198.51.100.12")
             _portString = State(initialValue: "1080")
-            _username = State(initialValue: "hien")
+            _username = State(initialValue: "alice")
             _password = State(initialValue: "demo-secret")
             _probeResult = State(initialValue: ProbeResultDTO(
                 ok: true,
@@ -35,7 +35,7 @@ struct AddProxySheetView: View {
                 tls_handshake_ms: 20,
                 total_ms: 34,
                 tls_version: "TLS 1.3",
-                exit_ip: "103.28.54.12",
+                exit_ip: "198.51.100.12",
                 country: "SG",
                 org: "Singtel",
                 remote_dns_leak_free: true
@@ -111,7 +111,7 @@ struct AddProxySheetView: View {
                         .pickerStyle(.menu)
                     }
                     labeledField("HOST / IP") {
-                        TextField("103.28.54.12", text: $host)
+                        TextField("198.51.100.12", text: $host)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5, design: .monospaced))
                             .foregroundStyle(NetpaneTheme.textPrimary)

@@ -737,8 +737,9 @@ async fn handle_http_forward(
 
     let capture_paused = state.capture_paused.load(Ordering::Relaxed);
     let hop_count = count_netpane_hops(req.headers());
-    let req_headers_snapshot =
-        strip_proxy_auth_snapshot(wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())));
+    let req_headers_snapshot = strip_proxy_auth_snapshot(
+        wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())),
+    );
     let req_content_encoding = header_value_string(req.headers(), header::CONTENT_ENCODING);
 
     // Self-loop guard: block targeting proxy's own loopback port or hop count >= 2
@@ -844,8 +845,9 @@ async fn handle_connect(
 
     let capture_paused = state.capture_paused.load(Ordering::Relaxed);
     let hop_count = count_netpane_hops(req.headers());
-    let req_headers_snapshot =
-        strip_proxy_auth_snapshot(wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())));
+    let req_headers_snapshot = strip_proxy_auth_snapshot(
+        wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())),
+    );
 
     if is_self_loop(&authority_host, port, &state) || hop_count >= 2 {
         if !capture_paused {
@@ -1666,8 +1668,9 @@ async fn handle_mitm_request(
 
     let capture_paused = state.capture_paused.load(Ordering::Relaxed);
     let hop_count = count_netpane_hops(req.headers());
-    let mut req_headers_snapshot =
-        strip_proxy_auth_snapshot(wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())));
+    let mut req_headers_snapshot = strip_proxy_auth_snapshot(
+        wire_req_headers.unwrap_or_else(|| collect_headers(req.headers())),
+    );
     if req.version() == Version::HTTP_2
         && !req.headers().contains_key(header::HOST)
         && let Some(auth) = req.uri().authority()
@@ -2540,9 +2543,7 @@ async fn forward_to_upstream_http(
     let is_http_or_https_proxy = upstream_proxy
         .as_ref()
         .is_some_and(|u| !u.scheme.is_socks());
-    let is_socks_proxy = upstream_proxy
-        .as_ref()
-        .is_some_and(|u| u.scheme.is_socks());
+    let is_socks_proxy = upstream_proxy.as_ref().is_some_and(|u| u.scheme.is_socks());
 
     if is_http_or_https_proxy {
         let target_host_str = match spec.dns_spoof_ip {
@@ -2573,9 +2574,7 @@ async fn forward_to_upstream_http(
     let upstream_req = Request::from_parts(parts, tee_req_body);
 
     // SOCKS5/SOCKS5h tunnels bind a single socket to one destination origin, so ALWAYS key by target origin!
-    let pool_key = if is_http_or_https_proxy
-        && let Some(ref up) = upstream_proxy
-    {
+    let pool_key = if is_http_or_https_proxy && let Some(ref up) = upstream_proxy {
         PoolKey::new(
             false,
             &up.host,
@@ -2614,11 +2613,7 @@ async fn forward_to_upstream_http(
                 Ok(s) => s,
                 Err((status, msg)) => {
                     record_gateway_error(&state, flow_id, started_at, &msg);
-                    return Ok(text_response_versioned(
-                        status,
-                        &msg,
-                        spec.downstream_is_h2,
-                    ));
+                    return Ok(text_response_versioned(status, &msg, spec.downstream_is_h2));
                 }
             }
         } else if let Some(ref up) = upstream_proxy {

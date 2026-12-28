@@ -141,8 +141,10 @@ pub fn execute_map_response(
         } else if lower == "content-length" {
             has_content_length = true;
         }
-        if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v))
-        {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
+        ) {
             resp.headers_mut().append(name, val);
             response_headers.push((k.clone(), v.clone()));
         }

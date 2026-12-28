@@ -408,7 +408,9 @@ pub extern "C" fn netpane_ffi_start(config_json: *const c_char) -> *mut NetpaneH
         };
 
         let cfg = ProxyServerConfig {
-            listen_port: parsed.listen_port.unwrap_or(proxy_engine::DEFAULT_PROXY_PORT),
+            listen_port: parsed
+                .listen_port
+                .unwrap_or(proxy_engine::DEFAULT_PROXY_PORT),
             bind_ipv6_loopback: true,
             control_port: 0,
             runtime_dir,
@@ -532,10 +534,7 @@ pub extern "C" fn netpane_ffi_set_system_proxy(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn netpane_ffi_set_capture_paused(
-    handle: *mut NetpaneHandle,
-    paused: bool,
-) -> i32 {
+pub extern "C" fn netpane_ffi_set_capture_paused(handle: *mut NetpaneHandle, paused: bool) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         match with_server(handle, |srv| srv.set_capture_paused(paused)) {
             Some(()) => 0,
@@ -611,11 +610,12 @@ pub extern "C" fn netpane_ffi_set_upstream_proxy(
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
         let cfg = match c_str_to_opt_string(config_json) {
-            Some(s) if !s.trim().is_empty() => match serde_json::from_str::<UpstreamProxyConfig>(&s)
-            {
-                Ok(c) => Some(c),
-                Err(_) => return -2,
-            },
+            Some(s) if !s.trim().is_empty() => {
+                match serde_json::from_str::<UpstreamProxyConfig>(&s) {
+                    Ok(c) => Some(c),
+                    Err(_) => return -2,
+                }
+            }
             _ => None,
         };
         match with_server(handle, |srv| srv.set_upstream_proxy(cfg)) {
@@ -892,7 +892,8 @@ pub extern "C" fn netpane_ffi_update_ssl_settings(
 ) -> *mut c_char {
     catch_unwind(AssertUnwindSafe(|| {
         let Some(out) = with_server(handle, |srv| {
-            let snap = srv.update_ssl_settings(Some(ssl_proxying_enabled), Some(honor_system_bypass));
+            let snap =
+                srv.update_ssl_settings(Some(ssl_proxying_enabled), Some(honor_system_bypass));
             to_ffi_rules_snapshot(snap, srv.map_rules_enabled(), srv.active_map_rule_count())
         }) else {
             return err_to_c_raw("invalid handle");

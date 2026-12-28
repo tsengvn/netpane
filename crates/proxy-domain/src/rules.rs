@@ -693,105 +693,108 @@ fn evaluate_presorted_traffic_rules_impl<T: Borrow<RuleEntry>>(
                 }
                 RuleAction::MapLocal {
                     local_path,
-                status_code,
-                headers,
-            } if matches_request(&rule.match_spec, method, url) => {
-                let parsed = parse_full_url(url)?;
-                let relative_subpath =
-                    extract_map_local_subpath(rule.match_spec.path_glob.as_deref(), parsed.path)?;
-                return Ok(TrafficDecision::MapLocal {
-                    rule_id: rule.id.clone(),
-                    local_path: local_path.clone(),
-                    status_code: *status_code,
-                    headers: headers.clone(),
-                    relative_subpath,
-                });
-            }
-            RuleAction::MapRemote {
-                target_scheme,
-                target_host,
-                target_port,
-                path_prefix_from,
-                path_prefix_to,
-                preserve_original_host_header,
-            } if matches_request(&rule.match_spec, method, url) => {
-                let parsed = parse_full_url(url)?;
-                let target_scheme_norm = target_scheme
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_ascii_lowercase);
-                if let Some(ref s) = target_scheme_norm
-                    && s != "http"
-                    && s != "https"
-                {
-                    return Err(format!("unsupported map_remote target_scheme: {s}"));
+                    status_code,
+                    headers,
+                } if matches_request(&rule.match_spec, method, url) => {
+                    let parsed = parse_full_url(url)?;
+                    let relative_subpath = extract_map_local_subpath(
+                        rule.match_spec.path_glob.as_deref(),
+                        parsed.path,
+                    )?;
+                    return Ok(TrafficDecision::MapLocal {
+                        rule_id: rule.id.clone(),
+                        local_path: local_path.clone(),
+                        status_code: *status_code,
+                        headers: headers.clone(),
+                        relative_subpath,
+                    });
                 }
-                let scheme = target_scheme_norm
-                    .clone()
-                    .unwrap_or_else(|| parsed.scheme.clone());
-                let host = target_host.trim().to_string();
-                validate_map_remote_target_host(&host).map_err(str::to_string)?;
-                let port = match target_port {
-                    Some(0) => {
-                        return Err("map_remote target_port must be >= 1".to_string());
+                RuleAction::MapRemote {
+                    target_scheme,
+                    target_host,
+                    target_port,
+                    path_prefix_from,
+                    path_prefix_to,
+                    preserve_original_host_header,
+                } if matches_request(&rule.match_spec, method, url) => {
+                    let parsed = parse_full_url(url)?;
+                    let target_scheme_norm = target_scheme
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_ascii_lowercase);
+                    if let Some(ref s) = target_scheme_norm
+                        && s != "http"
+                        && s != "https"
+                    {
+                        return Err(format!("unsupported map_remote target_scheme: {s}"));
                     }
-                    Some(p) => *p,
-                    None => {
-                        if target_scheme_norm
-                            .as_deref()
-                            .is_some_and(|s| s != parsed.scheme)
-                        {
-                            default_port_for_scheme(&scheme)
-                        } else {
-                            parsed.port
+                    let scheme = target_scheme_norm
+                        .clone()
+                        .unwrap_or_else(|| parsed.scheme.clone());
+                    let host = target_host.trim().to_string();
+                    validate_map_remote_target_host(&host).map_err(str::to_string)?;
+                    let port = match target_port {
+                        Some(0) => {
+                            return Err("map_remote target_port must be >= 1".to_string());
                         }
-                    }
-                };
-
-                let mut new_path =
-                    if let Some(from) = path_prefix_from.as_deref().filter(|s| !s.is_empty()) {
-                        if parsed.path.starts_with(from)
-                            && (parsed.path == from
-                                || from.ends_with('/')
-                                || parsed.path[from.len()..].starts_with('/'))
-                        {
-                            let to = path_prefix_to.as_deref().unwrap_or("");
-                            format!("{to}{}", &parsed.path[from.len()..])
-                        } else {
-                            parsed.path.to_string()
+                        Some(p) => *p,
+                        None => {
+                            if target_scheme_norm
+                                .as_deref()
+                                .is_some_and(|s| s != parsed.scheme)
+                            {
+                                default_port_for_scheme(&scheme)
+                            } else {
+                                parsed.port
+                            }
                         }
-                    } else {
-                        parsed.path.to_string()
                     };
 
-                if !new_path.starts_with('/') {
-                    new_path.insert(0, '/');
+                    let mut new_path =
+                        if let Some(from) = path_prefix_from.as_deref().filter(|s| !s.is_empty()) {
+                            if parsed.path.starts_with(from)
+                                && (parsed.path == from
+                                    || from.ends_with('/')
+                                    || parsed.path[from.len()..].starts_with('/'))
+                            {
+                                let to = path_prefix_to.as_deref().unwrap_or("");
+                                format!("{to}{}", &parsed.path[from.len()..])
+                            } else {
+                                parsed.path.to_string()
+                            }
+                        } else {
+                            parsed.path.to_string()
+                        };
+
+                    if !new_path.starts_with('/') {
+                        new_path.insert(0, '/');
+                    }
+                    while new_path.starts_with("//") {
+                        new_path.remove(0);
+                    }
+
+                    let path_and_query = match parsed.query {
+                        Some(q) => format!("{new_path}?{q}"),
+                        None => new_path.clone(),
+                    };
+
+                    let rewritten_authority = format_connect_authority(&host, port);
+                    let rewritten_url = format!("{scheme}://{rewritten_authority}{new_path}");
+                    let dns_spoof_ip =
+                        find_matching_dns_spoof(presorted_rules, method, &rewritten_url)
+                            .map(|(_, ip)| ip);
+
+                    return Ok(TrafficDecision::MapRemote {
+                        rule_id: rule.id.clone(),
+                        scheme,
+                        host,
+                        port,
+                        path_and_query,
+                        preserve_original_host_header: *preserve_original_host_header,
+                        dns_spoof_ip,
+                    });
                 }
-                while new_path.starts_with("//") {
-                    new_path.remove(0);
-                }
-
-                let path_and_query = match parsed.query {
-                    Some(q) => format!("{new_path}?{q}"),
-                    None => new_path.clone(),
-                };
-
-                let rewritten_authority = format_connect_authority(&host, port);
-                let rewritten_url = format!("{scheme}://{rewritten_authority}{new_path}");
-                let dns_spoof_ip = find_matching_dns_spoof(presorted_rules, method, &rewritten_url)
-                    .map(|(_, ip)| ip);
-
-                return Ok(TrafficDecision::MapRemote {
-                    rule_id: rule.id.clone(),
-                    scheme,
-                    host,
-                    port,
-                    path_and_query,
-                    preserve_original_host_header: *preserve_original_host_header,
-                    dns_spoof_ip,
-                });
-            }
                 _ => {}
             }
         }

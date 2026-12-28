@@ -484,9 +484,7 @@ async fn send_single_hop(
             ttfb_ms,
         })
     } else {
-        let is_socks = upstream_proxy
-            .as_ref()
-            .is_some_and(|u| u.scheme.is_socks());
+        let is_socks = upstream_proxy.as_ref().is_some_and(|u| u.scheme.is_socks());
         let is_http_or_https_proxy = upstream_proxy
             .as_ref()
             .is_some_and(|u| !u.scheme.is_socks());

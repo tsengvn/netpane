@@ -336,14 +336,8 @@ async fn socks5_handshake(
     dns_spoof_ip: Option<IpAddr>,
     timeout: Duration,
 ) -> Result<(), UpstreamDialError> {
-    let has_creds = proxy_cfg
-        .username
-        .as_deref()
-        .is_some_and(|u| !u.is_empty())
-        || proxy_cfg
-            .password
-            .as_deref()
-            .is_some_and(|p| !p.is_empty());
+    let has_creds = proxy_cfg.username.as_deref().is_some_and(|u| !u.is_empty())
+        || proxy_cfg.password.as_deref().is_some_and(|p| !p.is_empty());
 
     // Pre-resolve target host locally ONLY for `Socks5` (NOT `Socks5h`!).
     // For `Socks5h`, non-IP hostnames are sent as ATYP=0x03 with zero local DNS lookup.
@@ -449,7 +443,9 @@ async fn socks5_handshake(
                 return Err(UpstreamDialError {
                     kind: UpstreamErrorKind::ProtocolError,
                     status: StatusCode::BAD_GATEWAY,
-                    message: format!("502 Bad Gateway: unsupported SOCKS5 auth method 0x{other:02X}"),
+                    message: format!(
+                        "502 Bad Gateway: unsupported SOCKS5 auth method 0x{other:02X}"
+                    ),
                 });
             }
         }
@@ -513,10 +509,19 @@ async fn socks5_handshake(
         }
         if hdr[1] != 0x00 {
             let (kind, reason) = match hdr[1] {
-                0x02 => (UpstreamErrorKind::AuthFailed, "connection not allowed by ruleset"),
+                0x02 => (
+                    UpstreamErrorKind::AuthFailed,
+                    "connection not allowed by ruleset",
+                ),
                 0x03 => (UpstreamErrorKind::DnsFailed, "network unreachable"),
-                0x04 => (UpstreamErrorKind::DnsFailed, "host unreachable / remote DNS failed"),
-                0x05 => (UpstreamErrorKind::ConnectionRefused, "connection refused by destination"),
+                0x04 => (
+                    UpstreamErrorKind::DnsFailed,
+                    "host unreachable / remote DNS failed",
+                ),
+                0x05 => (
+                    UpstreamErrorKind::ConnectionRefused,
+                    "connection refused by destination",
+                ),
                 0x06 => (UpstreamErrorKind::Timeout, "TTL expired"),
                 _ => (UpstreamErrorKind::ProtocolError, "SOCKS5 CONNECT rejected"),
             };
@@ -531,29 +536,25 @@ async fn socks5_handshake(
         match hdr[3] {
             0x01 => {
                 let mut rest = [0u8; 6]; // 4B IPv4 + 2B port
-                stream
-                    .read_exact(&mut rest)
-                    .await
-                    .map_err(|e| UpstreamDialError::from_io("SOCKS5 BND.ADDR(v4) read failed", e))?;
+                stream.read_exact(&mut rest).await.map_err(|e| {
+                    UpstreamDialError::from_io("SOCKS5 BND.ADDR(v4) read failed", e)
+                })?;
             }
             0x03 => {
                 let mut len_buf = [0u8; 1];
-                stream
-                    .read_exact(&mut len_buf)
-                    .await
-                    .map_err(|e| UpstreamDialError::from_io("SOCKS5 BND.ADDR(len) read failed", e))?;
+                stream.read_exact(&mut len_buf).await.map_err(|e| {
+                    UpstreamDialError::from_io("SOCKS5 BND.ADDR(len) read failed", e)
+                })?;
                 let mut rest = vec![0u8; len_buf[0] as usize + 2]; // NB domain + 2B port
-                stream
-                    .read_exact(&mut rest)
-                    .await
-                    .map_err(|e| UpstreamDialError::from_io("SOCKS5 BND.ADDR(dom) read failed", e))?;
+                stream.read_exact(&mut rest).await.map_err(|e| {
+                    UpstreamDialError::from_io("SOCKS5 BND.ADDR(dom) read failed", e)
+                })?;
             }
             0x04 => {
                 let mut rest = [0u8; 18]; // 16B IPv6 + 2B port
-                stream
-                    .read_exact(&mut rest)
-                    .await
-                    .map_err(|e| UpstreamDialError::from_io("SOCKS5 BND.ADDR(v6) read failed", e))?;
+                stream.read_exact(&mut rest).await.map_err(|e| {
+                    UpstreamDialError::from_io("SOCKS5 BND.ADDR(v6) read failed", e)
+                })?;
             }
             other => {
                 return Err(UpstreamDialError {

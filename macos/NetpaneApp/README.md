@@ -57,3 +57,5 @@ You need macOS 15.0 or later, Xcode Command Line Tools (with Swift 6), and Rust 
 ```
 
 The script builds `dist/Netpane.app` with an ad-hoc signature (set `NETPANE_CODESIGN_IDENTITY` to sign with your own certificate). Move `Netpane.app` into `/Applications` before turning on Launch at Login in Settings.
+
+To download a prebuilt release instead, visit [GitHub Releases](https://github.com/tsengvn/netpane/releases). See the root [`README.md`](../../README.md) for the full overview.

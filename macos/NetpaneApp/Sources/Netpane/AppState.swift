@@ -670,12 +670,12 @@ final class AppState: ObservableObject {
         let sg = ProxyProfile(
             name: "SG-Fast SOCKS5",
             scheme: .socks5h,
-            host: "103.28.54.12",
+            host: "198.51.100.12",
             port: 1080,
-            username: "hien",
+            username: "alice",
             hasPassword: true,
             countryCode: "SG",
-            exitIP: "103.28.54.12",
+            exitIP: "198.51.100.12",
             org: "Singtel",
             lastLatencyMs: 34,
             lastTlsVersion: "TLS 1.3",
@@ -697,10 +697,10 @@ final class AppState: ObservableObject {
         let jp = ProxyProfile(
             name: "Tokyo WireProxy",
             scheme: .socks5,
-            host: "45.76.210.9",
+            host: "203.0.113.9",
             port: 1085,
             countryCode: "JP",
-            exitIP: "45.76.210.9",
+            exitIP: "203.0.113.9",
             org: "Vultr",
             lastLatencyMs: 58,
             lastTlsVersion: "TLS 1.3"
@@ -720,7 +720,7 @@ final class AppState: ObservableObject {
           "rooms": [
             {
               "code": "SAIGON99",
-              "host": "Hien",
+              "host": "Alice",
               "players": 4,
               "vip": true
             }

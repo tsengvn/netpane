@@ -315,10 +315,8 @@ impl ProxyServer {
         let (event_tx, _event_rx) = broadcast::channel(4096);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
-        let user_upstream_proxy =
-            ArcSwapOption::new(config.upstream_proxy.clone().map(Arc::new));
-        let active_upstream_proxy =
-            ArcSwapOption::new(config.upstream_proxy.map(Arc::new));
+        let user_upstream_proxy = ArcSwapOption::new(config.upstream_proxy.clone().map(Arc::new));
+        let active_upstream_proxy = ArcSwapOption::new(config.upstream_proxy.map(Arc::new));
         let system_proxy = Arc::new(SystemProxyManager::new(
             runtime_dir.clone(),
             "127.0.0.1".to_string(),

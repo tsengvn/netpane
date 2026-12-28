@@ -5,15 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    serde::Serialize,
-    serde::Deserialize,
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum UpstreamScheme {
@@ -76,10 +68,7 @@ impl fmt::Debug for UpstreamProxyConfig {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("username", &self.username)
-            .field(
-                "password",
-                &self.password.as_ref().map(|_| "<redacted>"),
-            )
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -130,8 +119,8 @@ impl UpstreamProxyConfig {
     /// - `[::1]:8888`
     /// - `http://corp.proxy.local:3128`
     /// - `https://user:pass@proxy.example.com:8443#US`
-    /// - `socks5://user:pass@103.28.54.12:1080#SG-Fast`
-    /// - `socks5h://user:pass@103.28.54.12:1080#SG-RemoteDNS`
+    /// - `socks5://user:pass@198.51.100.12:1080#SG-Fast`
+    /// - `socks5h://user:pass@198.51.100.12:1080#SG-RemoteDNS`
     pub fn parse(raw: &str) -> Result<Self, String> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -139,33 +128,39 @@ impl UpstreamProxyConfig {
         }
 
         // Strip optional `#label` fragment.
-        let without_fragment = trimmed.split_once('#').map_or(trimmed, |(before, _)| before);
+        let without_fragment = trimmed
+            .split_once('#')
+            .map_or(trimmed, |(before, _)| before);
 
-        let (scheme, after_scheme) = if let Some((raw_scheme, rest)) = without_fragment.split_once("://") {
-            let s = match raw_scheme.to_ascii_lowercase().as_str() {
-                "http" => UpstreamScheme::Http,
-                "https" => UpstreamScheme::Https,
-                "socks5" => UpstreamScheme::Socks5,
-                "socks5h" => UpstreamScheme::Socks5h,
-                other => return Err(format!("unsupported upstream proxy scheme: '{other}'")),
+        let (scheme, after_scheme) =
+            if let Some((raw_scheme, rest)) = without_fragment.split_once("://") {
+                let s = match raw_scheme.to_ascii_lowercase().as_str() {
+                    "http" => UpstreamScheme::Http,
+                    "https" => UpstreamScheme::Https,
+                    "socks5" => UpstreamScheme::Socks5,
+                    "socks5h" => UpstreamScheme::Socks5h,
+                    other => return Err(format!("unsupported upstream proxy scheme: '{other}'")),
+                };
+                (s, rest)
+            } else {
+                (UpstreamScheme::Http, without_fragment)
             };
-            (s, rest)
-        } else {
-            (UpstreamScheme::Http, without_fragment)
-        };
 
         let cleaned = after_scheme
             .split_once('/')
             .map_or(after_scheme, |(before, _)| before)
             .split_once('?')
             .map_or(after_scheme.trim_end_matches('/'), |(before, _)| before);
-        let cleaned = cleaned.split_once('/').map_or(cleaned, |(before, _)| before);
+        let cleaned = cleaned
+            .split_once('/')
+            .map_or(cleaned, |(before, _)| before);
 
         if cleaned.is_empty() {
             return Err("upstream proxy endpoint must not be empty".to_string());
         }
 
-        let (username, password, authority) = if let Some((userinfo, hp)) = cleaned.rsplit_once('@') {
+        let (username, password, authority) = if let Some((userinfo, hp)) = cleaned.rsplit_once('@')
+        {
             if let Some((u, p)) = userinfo.split_once(':') {
                 let decoded_u = percent_decode_str(u);
                 let decoded_p = percent_decode_str(p);
@@ -258,7 +253,10 @@ impl UpstreamProxyConfig {
             return None;
         }
         let creds = format!("{user}:{pass}");
-        Some(format!("Basic {}", BASE64_STANDARD.encode(creds.as_bytes())))
+        Some(format!(
+            "Basic {}",
+            BASE64_STANDARD.encode(creds.as_bytes())
+        ))
     }
 
     /// Deterministic non-cryptographic hash of credentials for connection-pool isolation.
@@ -304,11 +302,12 @@ mod tests {
             "[::1]:8080"
         );
 
-        let socks = UpstreamProxyConfig::parse("socks5h://hien:s%40cret@103.28.54.12:1080#SG-Fast")?;
+        let socks =
+            UpstreamProxyConfig::parse("socks5h://alice:s%40cret@198.51.100.12:1080#SG-Fast")?;
         assert_eq!(socks.scheme, UpstreamScheme::Socks5h);
-        assert_eq!(socks.host, "103.28.54.12");
+        assert_eq!(socks.host, "198.51.100.12");
         assert_eq!(socks.port, 1080);
-        assert_eq!(socks.username.as_deref(), Some("hien"));
+        assert_eq!(socks.username.as_deref(), Some("alice"));
         assert_eq!(socks.password.as_deref(), Some("s@cret"));
 
         // Redaction guarantees

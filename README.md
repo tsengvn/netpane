@@ -1,122 +1,94 @@
 <div align="center">
 
-<img src="apps/desktop/src-tauri/icons/128x128.png" width="72" alt="Netpane" />
+<img src="macos/NetpaneApp/Resources/NetpaneBadge.png" width="76" alt="Netpane" />
 
 # Netpane
 
-Fast, pure-Rust HTTP/1.1, HTTP/2, TLS 1.3, WebSocket & SSE debugging proxy for macOS and Windows — with a Tauri v2 desktop app, Postman-style Request Composer, and Local MCP server for AI agents.
+Native macOS menu bar proxy switcher, traffic inspector, and response mock studio for macOS 15 and later.
 
-<p>
-  <img src="https://img.shields.io/badge/v1.0.1-FDC800?style=flat-square&labelColor=1C293C" alt="v1.0.1" />
-  <img src="https://img.shields.io/badge/Pure_Rust-0_*--sys_crates-432DD7?style=flat-square&labelColor=1C293C" alt="Pure Rust" />
-  <img src="https://img.shields.io/badge/Desktop-Tauri_v2-1C293C?style=flat-square&labelColor=0B111A" alt="Tauri v2" />
-  <img src="https://img.shields.io/badge/Local_MCP-20_Tools-16A34A?style=flat-square&labelColor=1C293C" alt="Local MCP 20 Tools" />
-  <img src="https://img.shields.io/badge/License-MIT-4A5970?style=flat-square&labelColor=1C293C" alt="MIT License" />
-</p>
-
-<img src=".github/assets/netpane-live-traffic.png" alt="Netpane Live Traffic" width="100%" />
-
-<table>
-  <tr>
-    <td width="33%" align="center"><img src=".github/assets/netpane-request-composer.png" alt="Request Composer" width="100%" /><br /><sub><b>Request Composer</b></sub></td>
-    <td width="33%" align="center"><img src=".github/assets/netpane-traffic-rules.png" alt="Traffic and SSL Rules" width="100%" /><br /><sub><b>Traffic &amp; SSL Rules</b></sub></td>
-    <td width="33%" align="center"><img src=".github/assets/netpane-compact-responsive.png" alt="Compact Responsive Layout" width="100%" /><br /><sub><b>Compact Responsive UI</b></sub></td>
-  </tr>
-</table>
+[Download latest release](https://github.com/tsengvn/netpane/releases) · [Build from source](#build-from-source) · [MIT License](#license)
 
 </div>
 
-## Native macOS app (preview)
+Netpane runs in your macOS menu bar with a native SwiftUI and AppKit Split Studio window. You can switch upstream proxies, inspect HTTP/HTTPS and WebSocket/SSE traffic, mock API responses with wildcard rules, and roll back system proxy changes automatically if the app quits unexpectedly.
 
-Netpane also ships a native SwiftUI menu bar app and Split Studio for macOS 15 and later. It gives you quick system proxy switching, a SOCKS5/SOCKS5h Keychain vault with latency and exit IP testing, one-click Map Response rules, optional per-app network monitoring, and crash-safe proxy rollback.
+![Netpane Split Studio](docs/screenshots/macos-native/02_split_studio.png)
 
-<img src="docs/screenshots/macos-native/02_split_studio.png" alt="Netpane Native macOS Split Studio" width="100%" />
+## Download
 
-See [`macos/NetpaneApp/README.md`](macos/NetpaneApp/README.md) for screenshots, keyboard shortcuts, and build steps, or build and launch it from the repo root:
+Download the latest `Netpane.app` archive from [GitHub Releases](https://github.com/tsengvn/netpane/releases). Netpane requires macOS 15 (Sequoia) or later on Apple Silicon.
+
+Community builds are ad-hoc signed. If macOS Gatekeeper blocks the first launch, clear the quarantine attribute before opening the app:
+
+```bash
+xattr -cr /Applications/Netpane.app
+```
+
+Move `Netpane.app` into `/Applications` before turning on Launch at Login in Settings.
+
+## What Netpane does
+
+### Menu bar quick control and proxy vault
+
+Toggle the macOS system proxy, HTTPS sniffing, and response mocking directly from the menu bar popover. A detached background watchdog monitors the process and restores your original system proxy settings if Netpane crashes or exits unexpectedly.
+
+Save HTTP, HTTPS, SOCKS5, and SOCKS5h upstream profiles by filling out the form or pasting a proxy URI. Passwords stay in the macOS Keychain. The built-in proxy test measures TCP connect and TLS 1.3 handshake times, shows the exit IP and region, and checks that SOCKS5h resolves DNS remotely so lookups stay off your local network.
+
+![Netpane Menu Bar Quick Control](docs/screenshots/macos-native/01_menubar_popover.png)
+
+![Add or Paste Proxy URI sheet](docs/screenshots/macos-native/03_add_test_proxy_sheet.png)
+
+### Native Split Studio and Map Response
+
+Split Studio pairs translucent navigation chrome with a solid, high-contrast `NSTableView` flow table and inspector. The left sidebar lists saved proxy profiles, active map rules, and the optional per-app filter. The center pane streams captured flows with text search plus `All`, `Mapped`, and `WS/SSE` filters.
+
+Select any flow and press `⌘M` to create a Map Response rule with wildcard host and path matching. Edit inline JSON or pick a local file, choose a status code, and press `⌘S` to apply the rule immediately.
+
+### Optional per-app traffic radar
+
+App Radar uses `libproc` to attribute captured flows and live upload/download speeds to running Mac apps. Click any app in the popover or Split Studio sidebar to filter traffic down to that process. App Radar is opt-in; when you turn it off, Netpane stops all `libproc` syscalls and timers, adding zero background CPU overhead.
+
+### Settings and Root CA trust
+
+Press `⌘,` to open Settings for the local listener port, watchdog status, menu bar display toggles, Launch at Login, Root CA trust status and fingerprint, HTTPS interception toggles, and App Radar.
+
+![Netpane Settings window](docs/screenshots/macos-native/04_settings_window.png)
+
+## Keyboard shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⇧⌘N` | Open Split Studio |
+| `⌘,` | Open Settings |
+| `⌘R` | Pause or resume capture |
+| `⌘K` | Clear captured flows |
+| `⌘T` | Test the active proxy (or re-run the test in the Add Proxy sheet) |
+| `⌘M` | Create a Map Response rule from the selected flow |
+| `⌘S` | Save the current map rule |
+| `⌘F` | Focus the flow search and filter field |
+| `⌥⌘1` through `⌥⌘9` | Switch to proxy profile 1 through 9 |
+| `⌘N` | New proxy profile |
+| `⇧⌘V` | Paste a proxy URI |
+
+## Build from source
+
+You need macOS 15.0 or later, Xcode Command Line Tools with Swift 6, and Rust. From the repository root:
 
 ```bash
 ./macos/NetpaneApp/scripts/build_app.sh && open dist/Netpane.app
 ```
 
-## Highlights
+The script builds the C-ABI library, compiles the Swift binary in release mode, bundles `dist/Netpane.app`, and ad-hoc signs it. Set `NETPANE_CODESIGN_IDENTITY` if you want to sign with your own certificate.
 
-- **Pure-Rust TLS 1.3 & HTTP/2 MITM** — `ring` + `rcgen` ECDSA P-256, `~39 µs` singleflight cert cache, zero C `*-sys` crates.
-- **`100k`-Flow Engine** — `~92 ms` ingest, `~1.97 ms` multi-chip filter, lazy `gzip`/`deflate`/`br`/`zstd` decoders, `16 MiB` bomb guard.
-- **Crash-Safe OS System Proxy** — `~12.6 ms` detached pipe watchdog rollback on macOS/Windows + corporate `--upstream-proxy` chaining.
-- **Postman-Style Request Composer** — 1-click flow clone with Cookies, Auth, 2-way URL/Query sync, and `Apply Set-Cookies` chaining.
-- **Live Mid-Flight Breakpoints** — Pause & mutate Requests or Responses in flight with automatic `Content-Length`/framing updates.
-- **Traffic Rules & Pure-Rust `boa_engine` JS Scripting** — Zero-restart `Map Local`, `Map Remote`, `Block`, `DNS Spoof`, `Throttle`, and sandboxed `onRequest`/`onResponse` hooks.
-- **Streams, Diff & Export** — Live WebSocket/SSE frame inspector, 8-language `Copy As` codegen, structural JSON Flow Diff, and HAR 1.2 / `.netpane` sessions.
-- **Mobile LAN QR & Terminal Env** — Opt-in LAN captive portal (`http://proxy.netpane/ssl`) for iOS/Android + 1-line `netpane env` for PowerShell, CMD, Bash/Zsh, and WSL2.
-- **20-Tool Live-Attach Local MCP** — `netpane-desktop mcp` / `netpane mcp` auto-attaches via `~/.netpane/runtime.json` with per-run 256-bit Bearer auth & CSRF origin guard.
-
-## Quickstart
-
-- **Desktop App:** Download the macOS `.dmg` or Windows `.exe`/`.msi` installer from GitHub Releases, click **Trust Root CA**, and toggle **System Proxy**.
-
-**macOS first launch (unsigned community build):**
-```bash
-xattr -cr /Applications/Netpane.app
-```
-
-- **Mobile Devices:** Enable **Allow Remote / Mobile Devices** in *Devices & Terminal*, point your phone's Wi-Fi proxy to `<LAN-IP>:9090`, and open `http://proxy.netpane/ssl` (or scan the QR code) to install the Root CA.
+To run the checks locally without modifying macOS system proxy settings:
 
 ```bash
-# Headless CLI proxy (install Root CA once, then capture with NDJSON output)
-netpane cert install
-netpane run --port 9090 --ssl-include "*.example.com" --ndjson
-
-# Terminal & WSL2 auto-trust environment
-eval "$(netpane env --shell bash)"   # macOS / Linux (or --shell wsl for WSL2)
+NETPANE_FORBID_REAL_SYSPROXY=1 cargo test --workspace
+NETPANE_FORBID_REAL_SYSPROXY=1 swift test --package-path macos/NetpaneApp
 ```
 
-```powershell
-# PowerShell (Windows)
-netpane env --shell powershell | Invoke-Expression
-```
+See [`macos/NetpaneApp/README.md`](macos/NetpaneApp/README.md) and [`DESIGN.md`](DESIGN.md) for macOS app details and layout conventions.
 
-## AI Coding Agents (Local MCP)
+## License
 
-Add Netpane to **Claude Code**, **Cursor**, **Codex**, or **Antigravity** (use `"netpane-desktop"` if you installed only the desktop app):
-
-```json
-{
-  "mcpServers": {
-    "netpane": {
-      "command": "netpane",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-| Group | Tools |
-| :--- | :--- |
-| **Inspect & Sniff** | `proxy_status`, `list_flows`, `search_flows`, `inspect_flow`, `wait_for_flow` |
-| **Replay & Mock** | `send_request`, `upsert_map_local_mock`, `list_mocks`, `toggle_mock`, `remove_mock`, `clear_agent_mocks` |
-| **Breakpoints & Streams** | `setup_simulator`, `list_paused_breakpoints`, `resolve_breakpoint`, `resume_all_breakpoints`, `list_stream_frames`, `set_network_throttle` |
-| **Codegen, Diff & HAR** | `generate_request_code`, `diff_flows`, `export_har` |
-
-## Build & Test from Source
-
-Requires Rust `1.85+` (Edition 2024), Node.js `22+`, `pnpm` `10+`, and Tauri v2 platform tools (WebView2 on Windows; Xcode CLT on macOS).
-
-```bash
-# Build desktop UI & release binaries
-pnpm --dir apps/desktop install && pnpm --dir apps/desktop build
-cargo build --release
-
-# Run Rust & frontend test suites
-cargo test --workspace && pnpm --dir apps/desktop test -- --run
-```
-
-## Workspace & License
-
-- `crates/proxy-domain` — Zero-I/O domain types, rule matching, filters, 8-lang codegen, structural diff, WS/SSE parsers.
-- `crates/flow-store` — `100k`-flow SoA index, `16 MiB` disk-backed body arena, lazy decoders, HAR 1.2 & `.netpane` archives.
-- `crates/os-sys` — macOS/Windows system proxy controllers, detached watchdog, Root CA trust, iOS/Android simulator helpers.
-- `crates/proxy-engine` — `hyper v1` + `rustls`/`ring` MITM engine, interceptors, `boa_engine` JS sandbox, Composer, Control API & MCP.
-- `bins/cli` — `netpane` CLI (`run`, `mcp`, `cert`, `env`, `export-har`, `import-har`, `bench-soak`, `watchdog`, `doctor`).
-- `apps/desktop` — Tauri v2 shell (`netpane-desktop`) + React/TypeScript UI (see [`DESIGN.md`](DESIGN.md)).
-
-Licensed under the **MIT** License.
+MIT

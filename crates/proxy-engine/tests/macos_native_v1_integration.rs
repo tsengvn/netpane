@@ -124,7 +124,9 @@ async fn spawn_mock_socks5_server(
                 };
                 // Reply with a domain-type BND.ADDR (0x03) to verify client consumes variable length!
                 let _ = sock
-                    .write_all(&[0x05, 0x00, 0x00, 0x03, 0x05, b'p', b'r', b'o', b'x', b'y', 0, 80])
+                    .write_all(&[
+                        0x05, 0x00, 0x00, 0x03, 0x05, b'p', b'r', b'o', b'x', b'y', 0, 80,
+                    ])
                     .await;
                 let _ = tokio::io::copy_bidirectional(&mut sock, &mut upstream).await;
             });
@@ -163,7 +165,7 @@ async fn socks5h_uses_atyp_domain_with_auth_and_probe_reports_typed_errors()
     let origin_addr = spawn_echo_http_origin().await?;
     let observed_atyp = Arc::new(AtomicU8::new(0));
     let socks_addr = spawn_mock_socks5_server(
-        Some(("hien".to_string(), "secret".to_string())),
+        Some(("alice".to_string(), "secret".to_string())),
         origin_addr,
         Arc::clone(&observed_atyp),
     )
@@ -174,7 +176,7 @@ async fn socks5h_uses_atyp_domain_with_auth_and_probe_reports_typed_errors()
         scheme: UpstreamScheme::Socks5h,
         host: "127.0.0.1".to_string(),
         port: socks_addr.port(),
-        username: Some("hien".to_string()),
+        username: Some("alice".to_string()),
         password: Some("secret".to_string()),
     };
     let ok_res = probe_proxy(
@@ -286,8 +288,12 @@ async fn map_response_master_bypass_hot_swap_and_app_radar_work_end_to_end()
     }
 
     // 1. With map_rules_enabled == true -> mocked 201 JSON!
-    let mapped_resp = send_via_proxy(&proxy_addr, &format!("http://{origin_addr}/v2/rooms")).await?;
-    assert!(mapped_resp.starts_with("HTTP/1.1 201"), "got: {mapped_resp}");
+    let mapped_resp =
+        send_via_proxy(&proxy_addr, &format!("http://{origin_addr}/v2/rooms")).await?;
+    assert!(
+        mapped_resp.starts_with("HTTP/1.1 201"),
+        "got: {mapped_resp}"
+    );
     assert!(mapped_resp.contains("SAIGON99"));
 
     // 2. Flip master bypass -> hits real origin (200) without deleting rule!
@@ -332,7 +338,10 @@ async fn map_response_master_bypass_hot_swap_and_app_radar_work_end_to_end()
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     let on_flows = server.query_flows(&FlowFilterQuery::default())?.flows;
     assert_eq!(
-        on_flows.iter().find(|f| f.path == "/on").and_then(|f| f.client_pid),
+        on_flows
+            .iter()
+            .find(|f| f.path == "/on")
+            .and_then(|f| f.client_pid),
         Some(std::process::id())
     );
     let radar_on = server.app_radar_snapshot();

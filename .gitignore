@@ -23,11 +23,23 @@ Thumbs.db
 *.har.zst
 *.netpane
 *.arena
+.netpane/
 .netpane-local/
+system-proxy-journal.json
+*.pem
+*.key
+*.p12
+*.pfx
+*.der
+netpane-root-ca.*
 
 # Local-only workspace directories & internal agent/planning files
 /scripts/
-/docs/
+/docs/*
+!/docs/screenshots/
+/docs/screenshots/*
+!/docs/screenshots/macos-native/
+!/docs/screenshots/macos-native/**
 /specs/
 /AGENTS.md
 /GEMINI.md
