@@ -301,8 +301,8 @@ final class AppState: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             let result = eng.setSystemProxy(enabled: enabled)
             let refreshed = eng.status()
+            guard let self else { return }
             await MainActor.run {
-                guard let self else { return }
                 switch result {
                 case .success:
                     self.systemProxyEnabled = enabled
@@ -321,8 +321,8 @@ final class AppState: ObservableObject {
         let eng = self.engine
         Task.detached(priority: .userInitiated) { [weak self] in
             let snap = eng.updateSslSettings(sslEnabled: ssl, honorSystemBypass: enabled)
+            guard let self, let snap else { return }
             await MainActor.run {
-                guard let self, let snap else { return }
                 self.applyRulesSnapshot(snap)
             }
         }
@@ -425,8 +425,8 @@ final class AppState: ObservableObject {
         let dto = vault.resolveDTO(for: profile)
         Task.detached { [weak self] in
             let res = NetpaneEngineClient.probeProxy(config: dto)
+            guard let self else { return }
             await MainActor.run {
-                guard let self else { return }
                 self.isTestingProfileID = nil
                 try? self.vault.updateProbeResult(id: profile.id, result: res)
                 self.profiles = self.vault.list()
