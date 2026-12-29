@@ -7,6 +7,35 @@ DIST_APP="$ROOT_DIR/dist/Netpane.app"
 
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-15.0}"
 
+# Scrub local filesystem paths from Rust release artifacts (general prefix first, specific after).
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+REMAP_FLAGS=(
+  "--remap-path-prefix=${HOME}=/home"
+  "--remap-path-prefix=${CARGO_HOME_DIR}=/cargo"
+  "--remap-path-prefix=${CARGO_HOME_DIR}/registry/src=/cargo/registry/src"
+  "--remap-path-prefix=${RUSTUP_HOME_DIR}=/rustup"
+  "--remap-path-prefix=${ROOT_DIR}=/workspace"
+)
+UNIT_SEP=$'\x1f'
+ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:-}"
+if [[ -z "$ENCODED_RUSTFLAGS" && -n "${RUSTFLAGS:-}" ]]; then
+  read -r -a _existing_rustflags <<< "$RUSTFLAGS"
+  if (( ${#_existing_rustflags[@]} > 0 )); then
+    for _f in "${_existing_rustflags[@]}"; do
+      ENCODED_RUSTFLAGS="${ENCODED_RUSTFLAGS:+${ENCODED_RUSTFLAGS}${UNIT_SEP}}${_f}"
+    done
+  fi
+fi
+for _f in "${REMAP_FLAGS[@]}"; do
+  ENCODED_RUSTFLAGS="${ENCODED_RUSTFLAGS:+${ENCODED_RUSTFLAGS}${UNIT_SEP}}${_f}"
+done
+export CARGO_ENCODED_RUSTFLAGS="$ENCODED_RUSTFLAGS"
+
+C_REMAP_FLAGS="-ffile-prefix-map=${HOME}=/home -ffile-prefix-map=${CARGO_HOME_DIR}=/cargo -ffile-prefix-map=${CARGO_HOME_DIR}/registry/src=/cargo/registry/src -ffile-prefix-map=${RUSTUP_HOME_DIR}=/rustup -ffile-prefix-map=${ROOT_DIR}=/workspace"
+export CFLAGS="${CFLAGS:+${CFLAGS} }${C_REMAP_FLAGS}"
+export ASMFLAGS="${ASMFLAGS:+${ASMFLAGS} }-fdebug-prefix-map=${HOME}=/home -fdebug-prefix-map=${CARGO_HOME_DIR}=/cargo -fdebug-prefix-map=${CARGO_HOME_DIR}/registry/src=/cargo/registry/src -fdebug-prefix-map=${RUSTUP_HOME_DIR}=/rustup -fdebug-prefix-map=${ROOT_DIR}=/workspace"
+
 echo "==> [1/4] Building slim pure-Rust C-ABI static library (netpane-ffi release, macOS ${MACOSX_DEPLOYMENT_TARGET}+)..."
 cd "$ROOT_DIR"
 cargo build -p netpane-ffi --release
