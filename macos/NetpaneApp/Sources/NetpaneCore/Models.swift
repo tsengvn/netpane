@@ -220,6 +220,7 @@ public struct FlowRowDTO: Codable, Identifiable, Equatable, Sendable {
     public var stream_kind: String?
     public var stream_frame_count: UInt32
     public var client_pid: UInt32?
+    public var client_app_id: String?
 
     public init(
         id: UInt64,
@@ -246,7 +247,8 @@ public struct FlowRowDTO: Codable, Identifiable, Equatable, Sendable {
         matched_rule_action: String? = nil,
         stream_kind: String? = nil,
         stream_frame_count: UInt32 = 0,
-        client_pid: UInt32? = nil
+        client_pid: UInt32? = nil,
+        client_app_id: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -273,6 +275,7 @@ public struct FlowRowDTO: Codable, Identifiable, Equatable, Sendable {
         self.stream_kind = stream_kind
         self.stream_frame_count = stream_frame_count
         self.client_pid = client_pid
+        self.client_app_id = client_app_id
     }
 
     public var isMapped: Bool {
@@ -312,6 +315,12 @@ public struct FlowQueryResponseDTO: Codable, Sendable {
     public var flows: [FlowRowDTO]
     public var total_matched: Int
     public var total_store: Int
+
+    public init(flows: [FlowRowDTO], total_matched: Int, total_store: Int) {
+        self.flows = flows
+        self.total_matched = total_matched
+        self.total_store = total_store
+    }
 }
 
 public struct BodySliceInfoDTO: Codable, Equatable, Sendable {
@@ -453,6 +462,7 @@ public struct RuleActionDTO: Codable, Equatable, Sendable {
     public var preserve_original_host_header: Bool?
     public var mode: String?
     public var target_ip: String?
+    public var bookmark_data_base64: String?
 
     public init(
         kind: String,
@@ -467,7 +477,8 @@ public struct RuleActionDTO: Codable, Equatable, Sendable {
         path_prefix_to: String? = nil,
         preserve_original_host_header: Bool? = nil,
         mode: String? = nil,
-        target_ip: String? = nil
+        target_ip: String? = nil,
+        bookmark_data_base64: String? = nil
     ) {
         self.kind = kind
         self.status_code = status_code
@@ -482,6 +493,7 @@ public struct RuleActionDTO: Codable, Equatable, Sendable {
         self.preserve_original_host_header = preserve_original_host_header
         self.mode = mode
         self.target_ip = target_ip
+        self.bookmark_data_base64 = bookmark_data_base64
     }
 }
 
@@ -553,13 +565,55 @@ public struct RulesSnapshotDTO: Codable, Sendable {
 }
 
 public struct CaCertStatusDTO: Codable, Equatable, Sendable {
-    public var common_name: String
+    public var exists: Bool
+    public var cert_pem_path: String
+    public var cert_der_path: String
+    public var subject_cn: String
     public var fingerprint_sha256: String
-    public var pem_path: String
-    public var der_path: String
-    public var trusted: Bool
+    public var not_after_unix: Int64
+    public var trusted_in_os: Bool
     public var trust_detail: String
     public var unknown_ca_hosts: [String]
+
+    // Compatibility aliases matching existing SwiftUI call sites.
+    public var common_name: String { subject_cn }
+    public var pem_path: String { cert_pem_path }
+    public var der_path: String { cert_der_path }
+    public var trusted: Bool { trusted_in_os }
+
+    enum CodingKeys: String, CodingKey {
+        case exists
+        case cert_pem_path
+        case cert_der_path
+        case subject_cn
+        case fingerprint_sha256
+        case not_after_unix
+        case trusted_in_os
+        case trust_detail
+        case unknown_ca_hosts
+    }
+
+    public init(
+        exists: Bool = true,
+        cert_pem_path: String,
+        cert_der_path: String,
+        subject_cn: String,
+        fingerprint_sha256: String,
+        not_after_unix: Int64 = 0,
+        trusted_in_os: Bool,
+        trust_detail: String,
+        unknown_ca_hosts: [String] = []
+    ) {
+        self.exists = exists
+        self.cert_pem_path = cert_pem_path
+        self.cert_der_path = cert_der_path
+        self.subject_cn = subject_cn
+        self.fingerprint_sha256 = fingerprint_sha256
+        self.not_after_unix = not_after_unix
+        self.trusted_in_os = trusted_in_os
+        self.trust_detail = trust_detail
+        self.unknown_ca_hosts = unknown_ca_hosts
+    }
 
     public init(
         common_name: String,
@@ -570,18 +624,68 @@ public struct CaCertStatusDTO: Codable, Equatable, Sendable {
         trust_detail: String,
         unknown_ca_hosts: [String] = []
     ) {
-        self.common_name = common_name
+        self.init(
+            exists: true,
+            cert_pem_path: pem_path,
+            cert_der_path: der_path,
+            subject_cn: common_name,
+            fingerprint_sha256: fingerprint_sha256,
+            not_after_unix: 0,
+            trusted_in_os: trusted,
+            trust_detail: trust_detail,
+            unknown_ca_hosts: unknown_ca_hosts
+        )
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.exists = try c.decode(Bool.self, forKey: .exists)
+        self.cert_pem_path = try c.decode(String.self, forKey: .cert_pem_path)
+        self.cert_der_path = try c.decode(String.self, forKey: .cert_der_path)
+        self.subject_cn = try c.decode(String.self, forKey: .subject_cn)
+        self.fingerprint_sha256 = try c.decode(String.self, forKey: .fingerprint_sha256)
+        self.not_after_unix = try c.decode(Int64.self, forKey: .not_after_unix)
+        self.trusted_in_os = try c.decode(Bool.self, forKey: .trusted_in_os)
+        self.trust_detail = try c.decode(String.self, forKey: .trust_detail)
+        self.unknown_ca_hosts = try c.decodeIfPresent([String].self, forKey: .unknown_ca_hosts) ?? []
+    }
+}
+
+public struct EphemeralVerifyCertDTO: Codable, Equatable, Sendable {
+    public var host: String
+    public var leaf_der_base64: String
+    public var root_ca_der_base64: String
+    public var fingerprint_sha256: String
+
+    public init(host: String, leaf_der_base64: String, root_ca_der_base64: String, fingerprint_sha256: String) {
+        self.host = host
+        self.leaf_der_base64 = leaf_der_base64
+        self.root_ca_der_base64 = root_ca_der_base64
         self.fingerprint_sha256 = fingerprint_sha256
-        self.pem_path = pem_path
-        self.der_path = der_path
-        self.trusted = trusted
-        self.trust_detail = trust_detail
-        self.unknown_ca_hosts = unknown_ca_hosts
+    }
+}
+
+public struct TerminalEnvBundleDTO: Codable, Equatable, Sendable {
+    public var proxy_url: String
+    public var ca_pem_path: String
+    public var powershell: String
+    public var cmd: String
+    public var bash_zsh: String
+    public var wsl: String
+
+    public init(proxy_url: String, ca_pem_path: String, powershell: String, cmd: String, bash_zsh: String, wsl: String) {
+        self.proxy_url = proxy_url
+        self.ca_pem_path = ca_pem_path
+        self.powershell = powershell
+        self.cmd = cmd
+        self.bash_zsh = bash_zsh
+        self.wsl = wsl
     }
 }
 
 public struct AppRadarEntryDTO: Codable, Equatable, Sendable {
     public var pid: UInt32
+    public var app_id: String?
     public var path: String?
     public var tx_bytes_per_sec: Double
     public var rx_bytes_per_sec: Double

@@ -98,13 +98,6 @@ pub enum RuleAction {
     Throttle {
         profile: crate::ThrottleProfile,
     },
-    Script {
-        code: String,
-        #[serde(default = "default_true")]
-        intercept_request: bool,
-        #[serde(default = "default_true")]
-        intercept_response: bool,
-    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -290,22 +283,6 @@ pub fn validate_rule_action(action: &RuleAction) -> Result<(), &'static str> {
             Ok(())
         }
         RuleAction::Throttle { profile } => crate::validate_throttle_profile(profile),
-        RuleAction::Script {
-            code,
-            intercept_request,
-            intercept_response,
-        } => {
-            if code.trim().is_empty() {
-                return Err("script.code must not be empty");
-            }
-            if code.len() > 256 * 1024 {
-                return Err("script.code must not exceed 256 KiB");
-            }
-            if !*intercept_request && !*intercept_response {
-                return Err("script rule must intercept request, response, or both");
-            }
-            Ok(())
-        }
     }
 }
 
@@ -414,11 +391,6 @@ pub fn evaluate_ssl_connect_with_map_flag(
             RuleAction::Breakpoint {
                 intercept_request,
                 intercept_response,
-            } => *intercept_request || *intercept_response,
-            RuleAction::Script {
-                intercept_request,
-                intercept_response,
-                ..
             } => *intercept_request || *intercept_response,
             RuleAction::Throttle { profile } => profile.enabled,
             RuleAction::Block { .. } | RuleAction::Allow => {
@@ -867,46 +839,6 @@ pub fn evaluate_presorted_throttle_rules(
         }
     }
     None
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScriptRuleMatch {
-    pub rule_id: String,
-    pub code: String,
-    pub intercept_request: bool,
-    pub intercept_response: bool,
-}
-
-/// Evaluate all matching enabled `RuleAction::Script` rules in priority order against a pre-sorted
-/// slice of enabled rules (descending priority).
-#[must_use]
-pub fn evaluate_presorted_script_rules(
-    presorted_rules: &[RuleEntry],
-    method: &str,
-    url: &str,
-) -> Vec<ScriptRuleMatch> {
-    let mut matches = Vec::new();
-    for rule in presorted_rules {
-        if !rule.enabled {
-            continue;
-        }
-        if let RuleAction::Script {
-            code,
-            intercept_request,
-            intercept_response,
-        } = &rule.action
-            && (*intercept_request || *intercept_response)
-            && matches_request(&rule.match_spec, method, url)
-        {
-            matches.push(ScriptRuleMatch {
-                rule_id: rule.id.clone(),
-                code: code.clone(),
-                intercept_request: *intercept_request,
-                intercept_response: *intercept_response,
-            });
-        }
-    }
-    matches
 }
 
 #[cfg(test)]

@@ -53,7 +53,11 @@ struct MenuBarPopoverView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(NetpaneTheme.textPrimary)
                     .lineLimit(1)
-                Text("Port :\(String(state.proxyPort)) • \(state.watchdogActive ? "Watchdog Protected" : "Direct Mode Ready")")
+                Text(
+                    state.distributionMode == .mas
+                        ? "Port :\(String(state.proxyPort)) • \(state.systemProxyEnabled ? "System Capture ON" : "Sandboxed Proxy Ready")"
+                        : "Port :\(String(state.proxyPort)) • \(state.watchdogActive ? "Watchdog Protected" : "Direct Mode Ready")"
+                )
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(NetpaneTheme.textSecondary)
                     .lineLimit(1)

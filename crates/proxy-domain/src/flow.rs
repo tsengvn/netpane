@@ -54,6 +54,8 @@ pub struct FlowRowSummary {
     pub stream_frame_count: u32,
     #[serde(default)]
     pub client_pid: Option<u32>,
+    #[serde(default)]
+    pub client_app_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

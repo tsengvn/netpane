@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use flow_store::arena::create_private_dir;
-use flow_store::{BodyPart, FlowStore, FlowStoreError};
+use flow_store::{BodyPart, FlowStoreError};
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -18,18 +18,14 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use proxy_domain::{
-    BreakpointResolution, CodegenTarget, ComposeRequestSpec, FlowDiffSide, FlowFilterQuery,
-    FlowRowSummary, RequestSnapshot, ResumeAllBreakpointsRequest, RuleEntry, RuntimeDiscovery,
-    ScriptConsoleEntry, ScriptTestRequest, ThrottleProfile, UpdateBreakpointSettingsRequest,
-    WaitForFlowRequest, compute_flow_diff, format_flow_display_url, generate_request_code,
+    BreakpointResolution, FlowFilterQuery, FlowRowSummary, ResumeAllBreakpointsRequest, RuleEntry,
+    RuntimeDiscovery, ThrottleProfile, UpdateBreakpointSettingsRequest,
 };
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use crate::compose;
 use crate::interceptors::breakpoints::BreakpointResolveError;
-use crate::mcp::{self, SimulatorSetupRequest};
 use crate::proxy::ProxyRuntimeState;
 
 const DEFAULT_FLOWS_LIMIT: usize = 500;
@@ -91,31 +87,8 @@ struct SystemProxyToggleRequest {
 }
 
 #[derive(Debug, Serialize)]
-struct CodegenResponse {
-    flow_id: u64,
-    target: CodegenTarget,
-    code: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct FlowDiffRequest {
-    left_flow_id: u64,
-    right_flow_id: u64,
-}
-
-#[derive(Debug, Serialize)]
-struct ScriptLogsResponse {
-    logs: Vec<ScriptConsoleEntry>,
-}
-
-#[derive(Debug, Serialize)]
 struct HarImportResponse {
     imported_count: usize,
-}
-
-#[derive(Debug, Deserialize)]
-struct MobileSettingsRequest {
-    allow_remote_clients: bool,
 }
 
 pub fn generate_auth_token() -> Result<String, std::io::Error> {
@@ -388,170 +361,9 @@ async fn handle_control_request(
                 }
             }
         }
-        (Method::POST, "/api/v1/flows/wait") => {
-            let body_bytes = match read_limited_body(req.into_body()).await {
-                Ok(b) => b,
-                Err(err_resp) => return err_resp,
-            };
-            let wait_req: WaitForFlowRequest = match serde_json::from_slice(&body_bytes) {
-                Ok(w) => w,
-                Err(err) => {
-                    let msg = format!("invalid wait_for_flow JSON: {err}");
-                    return json_response(StatusCode::BAD_REQUEST, &ErrorBody { error: &msg });
-                }
-            };
-            let result = mcp::wait_for_flow(&state, wait_req).await;
-            json_response(StatusCode::OK, &result)
-        }
-        (Method::POST, "/api/v1/compose/send") => {
-            let body_bytes = match read_limited_body(req.into_body()).await {
-                Ok(b) => b,
-                Err(err_resp) => return err_resp,
-            };
-            let spec: ComposeRequestSpec = match serde_json::from_slice(&body_bytes) {
-                Ok(s) => s,
-                Err(err) => {
-                    let msg = format!("invalid compose request JSON: {err}");
-                    return json_response(StatusCode::BAD_REQUEST, &ErrorBody { error: &msg });
-                }
-            };
-            match compose::execute_composed_request(&state, spec).await {
-                Ok(res) => json_response(StatusCode::OK, &res),
-                Err(err) => json_response(
-                    err.status_code(),
-                    &ErrorBody {
-                        error: err.message(),
-                    },
-                ),
-            }
-        }
-        (Method::GET, "/api/v1/mcp/status") => {
-            let status = state.mcp_metrics.snapshot(&state);
-            json_response(StatusCode::OK, &status)
-        }
-        (Method::DELETE, "/api/v1/mcp/mocks") => {
-            let (_removed, snap) = mcp::clear_agent_mocks_internal(&state);
-            json_response(StatusCode::OK, &snap)
-        }
-        (Method::GET, "/api/v1/simulators") => {
-            match tokio::task::spawn_blocking(os_sys::detect_simulators).await {
-                Ok(status) => json_response(StatusCode::OK, &status),
-                Err(err) => {
-                    let msg = format!("simulator detection task failed: {err}");
-                    json_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &ErrorBody { error: &msg },
-                    )
-                }
-            }
-        }
-        (Method::POST, "/api/v1/simulators/setup") => {
-            let body_bytes = match read_limited_body(req.into_body()).await {
-                Ok(b) => b,
-                Err(err_resp) => return err_resp,
-            };
-            let payload: SimulatorSetupRequest = match serde_json::from_slice(&body_bytes) {
-                Ok(p) => p,
-                Err(err) => {
-                    let msg = format!("invalid simulator setup JSON: {err}");
-                    return json_response(StatusCode::BAD_REQUEST, &ErrorBody { error: &msg });
-                }
-            };
-            match mcp::run_simulator_setup(&state, payload.platform).await {
-                Ok((resp, false)) => json_response(StatusCode::OK, &resp),
-                Ok((resp, true)) => {
-                    let body = serde_json::json!({
-                        "error": resp.message,
-                        "platform": resp.platform,
-                        "status": resp.status,
-                        "message": resp.message,
-                    });
-                    json_response(StatusCode::BAD_REQUEST, &body)
-                }
-                Err(msg) => json_response(StatusCode::BAD_REQUEST, &ErrorBody { error: &msg }),
-            }
-        }
-        (Method::POST, "/mcp") => {
-            let body_bytes = match read_limited_body(req.into_body()).await {
-                Ok(b) => b,
-                Err(err_resp) => return err_resp,
-            };
-            match mcp::handle_mcp_raw_json(&state, &body_bytes).await {
-                Some(val) => json_response(StatusCode::OK, &val),
-                None => {
-                    let mut resp = Response::new(Full::new(Bytes::new()));
-                    *resp.status_mut() = StatusCode::ACCEPTED;
-                    resp
-                }
-            }
-        }
         (Method::POST, "/api/v1/flows/clear") => {
             state.store.clear();
             raw_json_response(StatusCode::OK, r#"{"cleared":true}"#)
-        }
-        (Method::POST, "/api/v1/flows/diff") => {
-            let body_bytes = match read_limited_body(req.into_body()).await {
-                Ok(b) => b,
-                Err(err_resp) => return err_resp,
-            };
-            let payload: FlowDiffRequest = match serde_json::from_slice(&body_bytes) {
-                Ok(p) => p,
-                Err(err) => {
-                    let msg = format!("invalid flow diff JSON: {err}");
-                    return json_response(StatusCode::BAD_REQUEST, &ErrorBody { error: &msg });
-                }
-            };
-            let store = Arc::clone(&state.store);
-            match tokio::task::spawn_blocking(move || {
-                let left = build_flow_diff_side(&store, payload.left_flow_id)?;
-                let right = build_flow_diff_side(&store, payload.right_flow_id)?;
-                Ok::<_, FlowStoreError>(compute_flow_diff(&left, &right))
-            })
-            .await
-            {
-                Ok(Ok(report)) => json_response(StatusCode::OK, &report),
-                Ok(Err(FlowStoreError::NotFound(id))) => {
-                    let msg = format!("flow {id} not found");
-                    json_response(StatusCode::NOT_FOUND, &ErrorBody { error: &msg })
-                }
-                Ok(Err(err)) => {
-                    let msg = format!("failed to diff flows: {err}");
-                    json_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &ErrorBody { error: &msg },
-                    )
-                }
-                Err(err) => {
-                    let msg = format!("flow diff task failed: {err}");
-                    json_response(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        &ErrorBody { error: &msg },
-                    )
-                }
-            }
-        }
-        (Method::GET, "/api/v1/scripts/logs") => {
-            let logs = state.scripts.logs.snapshot();
-            json_response(StatusCode::OK, &ScriptLogsResponse { logs })
-        }
-        (Method::DELETE, "/api/v1/scripts/logs") => {
-            state.scripts.logs.clear();
-            json_response(StatusCode::OK, &ScriptLogsResponse { logs: Vec::new() })
-        }
-        (Method::POST, "/api/v1/scripts/test") => {
-            let body_bytes = match read_limited_body(req.into_body()).await {
-                Ok(b) => b,
-                Err(err_resp) => return err_resp,
-            };
-            let payload: ScriptTestRequest = match serde_json::from_slice(&body_bytes) {
-                Ok(p) => p,
-                Err(err) => {
-                    let msg = format!("invalid script test JSON: {err}");
-                    return json_response(StatusCode::BAD_REQUEST, &ErrorBody { error: &msg });
-                }
-            };
-            let result = state.scripts.test_script(payload).await;
-            json_response(StatusCode::OK, &result)
         }
         (Method::GET, "/api/v1/har/export") => {
             let flow_ids: Option<Vec<u64>> = parse_query_str(&query, "flow_ids").map(|raw| {
@@ -623,33 +435,6 @@ async fn handle_control_request(
                         &ErrorBody { error: &msg },
                     )
                 }
-            }
-        }
-        (Method::GET, "/api/v1/mobile/status") => {
-            let status = state.mobile_status();
-            json_response(StatusCode::OK, &status)
-        }
-        (Method::POST, "/api/v1/mobile/settings") => {
-            let body_bytes = match read_limited_body(req.into_body()).await {
-                Ok(b) => b,
-                Err(err_resp) => return err_resp,
-            };
-            let payload: MobileSettingsRequest = match serde_json::from_slice(&body_bytes) {
-                Ok(p) => p,
-                Err(err) => {
-                    let msg = format!("invalid mobile settings JSON: {err}");
-                    return json_response(StatusCode::BAD_REQUEST, &ErrorBody { error: &msg });
-                }
-            };
-            match state
-                .set_mobile_allow_remote(payload.allow_remote_clients)
-                .await
-            {
-                Ok(status) => json_response(StatusCode::OK, &status),
-                Err(msg) => json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &ErrorBody { error: &msg },
-                ),
             }
         }
         (Method::GET, "/api/v1/env") => {
@@ -872,9 +657,6 @@ async fn handle_control_request(
                 if let Some(id_str) = rest.strip_suffix("/frames") {
                     return handle_flow_frames(id_str, &query, &state);
                 }
-                if let Some(id_str) = rest.strip_suffix("/codegen") {
-                    return handle_flow_codegen(id_str, &query, &state);
-                }
                 if !rest.contains('/') {
                     return handle_flow_detail(rest, &state);
                 }
@@ -905,121 +687,7 @@ async fn read_limited_body_with_cap(
     }
 }
 
-pub(crate) fn build_request_snapshot(
-    store: &FlowStore,
-    id: u64,
-) -> Result<RequestSnapshot, FlowStoreError> {
-    let detail = store.get_detail(id)?;
-    let url = format_flow_display_url(
-        detail.summary.kind,
-        &detail.summary.scheme,
-        &detail.summary.host,
-        detail.summary.port,
-        &detail.summary.path,
-    );
-    let body_utf8 = match store.read_body_bytes_decoded(id, BodyPart::Request, true) {
-        Ok(bytes) if !bytes.is_empty() => String::from_utf8(bytes).ok(),
-        _ => detail.request_body.preview_utf8,
-    };
-    Ok(RequestSnapshot {
-        method: detail.summary.method,
-        url,
-        headers: detail.request_headers,
-        body_utf8,
-    })
-}
-
-pub(crate) fn build_flow_diff_side(
-    store: &FlowStore,
-    id: u64,
-) -> Result<FlowDiffSide, FlowStoreError> {
-    let detail = store.get_detail(id)?;
-    let url = format_flow_display_url(
-        detail.summary.kind,
-        &detail.summary.scheme,
-        &detail.summary.host,
-        detail.summary.port,
-        &detail.summary.path,
-    );
-    let request_body_utf8 = match store.read_body_bytes_decoded(id, BodyPart::Request, true) {
-        Ok(bytes) if !bytes.is_empty() => String::from_utf8(bytes).ok(),
-        _ => detail.request_body.preview_utf8,
-    };
-    let response_body_utf8 = match store.read_body_bytes_decoded(id, BodyPart::Response, true) {
-        Ok(bytes) if !bytes.is_empty() => String::from_utf8(bytes).ok(),
-        _ => detail.response_body.preview_utf8,
-    };
-    Ok(FlowDiffSide {
-        flow_id: detail.summary.id,
-        method: detail.summary.method,
-        url,
-        status_code: detail.summary.status_code,
-        duration_ms: detail.summary.duration_ms,
-        request_headers: detail.request_headers,
-        response_headers: detail.response_headers,
-        request_body_utf8,
-        response_body_utf8,
-    })
-}
-
-fn handle_flow_codegen(
-    id_str: &str,
-    query: &str,
-    state: &ProxyRuntimeState,
-) -> Response<Full<Bytes>> {
-    let Ok(id) = id_str.parse::<u64>() else {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &ErrorBody {
-                error: "invalid flow id",
-            },
-        );
-    };
-    let target = match parse_query_str(query, "target") {
-        None => CodegenTarget::CurlPosix,
-        Some(raw) => {
-            let decoded = percent_decode(raw);
-            match serde_json::from_value::<CodegenTarget>(serde_json::Value::String(decoded)) {
-                Ok(t) => t,
-                Err(_) => {
-                    return json_response(
-                        StatusCode::BAD_REQUEST,
-                        &ErrorBody {
-                            error: "invalid codegen target",
-                        },
-                    );
-                }
-            }
-        }
-    };
-    match build_request_snapshot(&state.store, id) {
-        Ok(snapshot) => {
-            let code = generate_request_code(target, &snapshot);
-            json_response(
-                StatusCode::OK,
-                &CodegenResponse {
-                    flow_id: id,
-                    target,
-                    code,
-                },
-            )
-        }
-        Err(FlowStoreError::NotFound(_)) => json_response(
-            StatusCode::NOT_FOUND,
-            &ErrorBody {
-                error: "flow not found",
-            },
-        ),
-        Err(_) => json_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &ErrorBody {
-                error: "failed to read flow for codegen",
-            },
-        ),
-    }
-}
-
-fn percent_decode(input: &str) -> String {
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

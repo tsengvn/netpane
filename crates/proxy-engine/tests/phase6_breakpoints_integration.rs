@@ -191,40 +191,6 @@ async fn control_request(
     Ok((status, bytes))
 }
 
-async fn mcp_call_http(
-    control_addr: &str,
-    token: &str,
-    rpc_body: Value,
-) -> Result<(StatusCode, Option<Value>), Box<dyn std::error::Error>> {
-    let payload = serde_json::to_vec(&rpc_body)?;
-    let (status, bytes) =
-        control_request(control_addr, token, "POST", "/mcp", Some(payload)).await?;
-    if bytes.is_empty() {
-        return Ok((status, None));
-    }
-    let parsed: Value = serde_json::from_slice(&bytes)?;
-    Ok((status, Some(parsed)))
-}
-
-fn parse_mcp_tool_text(rpc_resp: &Value) -> Result<(bool, Value), Box<dyn std::error::Error>> {
-    let result = rpc_resp
-        .get("result")
-        .ok_or_else(|| format!("missing result in MCP response: {rpc_resp}"))?;
-    let is_error = result
-        .get("isError")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let text = result
-        .get("content")
-        .and_then(Value::as_array)
-        .and_then(|arr| arr.first())
-        .and_then(|item| item.get("text"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing text content in MCP tool result: {rpc_resp}"))?;
-    let parsed: Value = serde_json::from_str(text)?;
-    Ok((is_error, parsed))
-}
-
 async fn wait_for_paused_count(
     control_addr: &str,
     token: &str,
@@ -495,28 +461,10 @@ async fn https_post_request_and_gzipped_response_mid_flight_mutation()
         "expected FlowState::Paused event on event_tx"
     );
 
-    // Verify MCP list_paused_breakpoints returns the same paused item
-    let (mcp_st, mcp_list_val) = mcp_call_http(
-        &control_addr,
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 101,
-            "method": "tools/call",
-            "params": {
-                "name": "list_paused_breakpoints",
-                "arguments": {}
-            }
-        }),
-    )
-    .await?;
-    assert_eq!(mcp_st, StatusCode::OK);
-    let (is_err, list_json) =
-        parse_mcp_tool_text(mcp_list_val.as_ref().ok_or("missing mcp list resp")?)?;
-    assert!(!is_err);
-    let mcp_snap: BreakpointsSnapshot = serde_json::from_value(list_json)?;
-    assert_eq!(mcp_snap.paused.len(), 1);
-    assert_eq!(mcp_snap.paused[0].breakpoint_id, req_bp.breakpoint_id);
+    // Verify direct breakpoints snapshot returns the same paused item
+    let api_snap = server.breakpoints_snapshot();
+    assert_eq!(api_snap.paused.len(), 1);
+    assert_eq!(api_snap.paused[0].breakpoint_id, req_bp.breakpoint_id);
 
     // Resolve Request-phase breakpoint with mutated JSON body + custom header + cookie
     let req_resolution = BreakpointResolution::Modify {
@@ -594,33 +542,22 @@ async fn https_post_request_and_gzipped_response_mid_flight_mutation()
     assert_eq!(upstream_echo["cookie"], "session=xyz123");
     assert_eq!(upstream_echo["body"], r#"{"item":"mutated","qty":2}"#);
 
-    // Resolve Response-phase breakpoint via MCP `resolve_breakpoint`: 200 -> 418 + mutated JSON body
-    let (mcp_res_st, mcp_res_val) = mcp_call_http(
+    // Resolve Response-phase breakpoint via REST API: 200 -> 418 + mutated JSON body
+    let resolve_payload = serde_json::to_vec(&json!({
+        "action": "modify",
+        "status_code": 418,
+        "body_text": "{\"intercepted\":true}"
+    }))?;
+    let (res_st, res_bytes) = control_request(
         &control_addr,
         &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 102,
-            "method": "tools/call",
-            "params": {
-                "name": "resolve_breakpoint",
-                "arguments": {
-                    "breakpoint_id": res_bp.breakpoint_id,
-                    "resolution": {
-                        "action": "modify",
-                        "status_code": 418,
-                        "body_text": "{\"intercepted\":true}"
-                    }
-                }
-            }
-        }),
+        "POST",
+        &format!("/api/v1/breakpoints/{}/resolve", res_bp.breakpoint_id),
+        Some(resolve_payload),
     )
     .await?;
-    assert_eq!(mcp_res_st, StatusCode::OK);
-    let (res_is_err, res_snap_val) =
-        parse_mcp_tool_text(mcp_res_val.as_ref().ok_or("missing mcp resolve resp")?)?;
-    assert!(!res_is_err);
-    let after_res_snap: BreakpointsSnapshot = serde_json::from_value(res_snap_val)?;
+    assert_eq!(res_st, StatusCode::OK);
+    let after_res_snap: BreakpointsSnapshot = serde_json::from_slice(&res_bytes)?;
     assert!(after_res_snap.paused.is_empty());
 
     // 3. Verify HTTPS client received clean 418 JSON without Content-Encoding mismatch!
@@ -883,24 +820,16 @@ async fn timeout_forward_abort504_disconnect_cleanup_resume_all_and_508_self_loo
         wait_for_paused_count(&control_addr, &token, 1, Duration::from_secs(5)).await?;
     let abort_flow_id = snap_abort.paused[0].flow_id;
 
-    let (mcp_ra_st, mcp_ra_val) = mcp_call_http(
+    let ra_payload = serde_json::to_vec(&json!({ "action": "abort" }))?;
+    let (ra_st, _) = control_request(
         &control_addr,
         &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 201,
-            "method": "tools/call",
-            "params": {
-                "name": "resume_all_breakpoints",
-                "arguments": { "action": "abort" }
-            }
-        }),
+        "POST",
+        "/api/v1/breakpoints/resume-all",
+        Some(ra_payload),
     )
     .await?;
-    assert_eq!(mcp_ra_st, StatusCode::OK);
-    let (ra_is_err, _) =
-        parse_mcp_tool_text(mcp_ra_val.as_ref().ok_or("missing mcp resume_all resp")?)?;
-    assert!(!ra_is_err);
+    assert_eq!(ra_st, StatusCode::OK);
     assert!(
         abort_client.await?.is_err(),
         "aborted request with status_code=None must drop connection"
@@ -1278,7 +1207,7 @@ async fn p0_1_over_16mib_chunked_and_declared_bodies_bypass_breakpoint_without_t
 }
 
 #[tokio::test]
-async fn p0_2_rejects_crlf_and_unescaped_space_urls_with_400_on_breakpoint_and_compose()
+async fn p0_2_rejects_crlf_and_unescaped_space_urls_with_400_on_breakpoint()
 -> Result<(), Box<dyn std::error::Error>> {
     let (upstream_port, upstream_handle) = start_plain_http_echo_upstream().await?;
     let dir = TempDirGuard::new("p02-url-validation")?;
@@ -1379,32 +1308,6 @@ async fn p0_2_rejects_crlf_and_unescaped_space_urls_with_400_on_breakpoint_and_c
         .await?
         .map_err(|e| format!("client failed: {e}"))?;
     assert_eq!(client_st, StatusCode::OK);
-
-    // Compose API must also reject CRLF & unescaped-space URLs with 400 Bad Request
-    for bad_url in [
-        "https://evil.test\r\nX-Injected: 1\r\n/path",
-        "http://127.0.0.1/unescaped space",
-    ] {
-        let compose_payload = serde_json::to_vec(&json!({
-            "method": "GET",
-            "url": bad_url,
-            "headers": [],
-            "cookies": [],
-        }))?;
-        let (comp_st, _) = control_request(
-            &control_addr,
-            &token,
-            "POST",
-            "/api/v1/compose/send",
-            Some(compose_payload),
-        )
-        .await?;
-        assert_eq!(
-            comp_st,
-            StatusCode::BAD_REQUEST,
-            "expected 400 for invalid compose URL '{bad_url}'"
-        );
-    }
 
     upstream_handle.abort();
     server.shutdown().await;

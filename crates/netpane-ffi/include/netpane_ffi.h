@@ -104,6 +104,30 @@ char *netpane_ffi_install_ca(NetpaneHandle *handle);
 /** Export all captured flows as HAR 1.2 JSON string. */
 char *netpane_ffi_export_har(NetpaneHandle *handle);
 
+/**
+ * Generate a fresh ephemeral leaf certificate for `host` (default "verify.netpane.local")
+ * signed by Netpane's local Root CA. Returns JSON:
+ * {"host":"verify.netpane.local","leaf_der_base64":"...","root_ca_der_base64":"...","fingerprint_sha256":"..."}
+ */
+char *netpane_ffi_generate_ephemeral_verify_cert_der(NetpaneHandle *handle, const char *host);
+
+/**
+ * Hand ownership of an open AF_UNIX socketpair FD (connected to NEAppProxyTCPFlow)
+ * to the pure-Rust proxy engine for transparent HTTP/HTTPS/MITM/SOCKS5/Map-Response handling.
+ * Takes ownership of `fd` on return == 0; caller must close `fd` if return != 0.
+ */
+int32_t netpane_ffi_handle_transparent_flow_fd(
+    NetpaneHandle *handle,
+    int32_t fd,
+    const char *target_host,
+    uint16_t target_port,
+    const char *source_app_id,
+    uint32_t source_pid
+);
+
+/** Return TerminalEnvBundle JSON (proxy_url, ca_pem_path, powershell, cmd, bash_zsh, wsl). */
+char *netpane_ffi_terminal_env_bundle(NetpaneHandle *handle);
+
 #ifdef __cplusplus
 }
 #endif

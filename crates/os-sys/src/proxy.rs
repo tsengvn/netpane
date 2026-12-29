@@ -72,11 +72,9 @@ pub struct SystemProxyJournal {
 #[derive(Debug, Clone)]
 pub enum ProxyBackend {
     MockFile(PathBuf),
-    #[cfg(windows)]
-    WindowsWinInet,
     #[cfg(target_os = "macos")]
     MacOsNetworkSetup,
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     Unsupported,
 }
 
@@ -93,15 +91,11 @@ impl ProxyBackend {
         {
             return Self::MockFile(PathBuf::from(env_path));
         }
-        #[cfg(windows)]
-        {
-            Self::WindowsWinInet
-        }
         #[cfg(target_os = "macos")]
         {
             Self::MacOsNetworkSetup
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         {
             Self::Unsupported
         }
@@ -111,11 +105,9 @@ impl ProxyBackend {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::MockFile(_) => "mock_file",
-            #[cfg(windows)]
-            Self::WindowsWinInet => "windows_wininet",
             #[cfg(target_os = "macos")]
             Self::MacOsNetworkSetup => "macos_networksetup",
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => "unsupported",
         }
     }
@@ -124,11 +116,9 @@ impl ProxyBackend {
     pub fn mock_path(&self) -> Option<&Path> {
         match self {
             Self::MockFile(path) => Some(path.as_path()),
-            #[cfg(windows)]
-            Self::WindowsWinInet => None,
             #[cfg(target_os = "macos")]
             Self::MacOsNetworkSetup => None,
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => None,
         }
     }
@@ -138,11 +128,9 @@ impl ProxyBackend {
     ) -> Result<(OsProxyState, Vec<MacOsServiceProxySnapshot>), OsSysError> {
         match self {
             Self::MockFile(path) => Ok((read_mock_proxy_state(path)?, Vec::new())),
-            #[cfg(windows)]
-            Self::WindowsWinInet => Ok((crate::windows::read_wininet_proxy_state()?, Vec::new())),
             #[cfg(target_os = "macos")]
             Self::MacOsNetworkSetup => crate::macos::read_macos_proxy_snapshot(),
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy read")),
         }
     }
@@ -153,11 +141,9 @@ impl ProxyBackend {
     pub fn read_status_state(&self) -> Result<OsProxyState, OsSysError> {
         match self {
             Self::MockFile(path) => read_mock_proxy_state(path),
-            #[cfg(windows)]
-            Self::WindowsWinInet => crate::windows::read_wininet_proxy_state(),
             #[cfg(target_os = "macos")]
             Self::MacOsNetworkSetup => crate::macos::read_macos_proxy_status_fast(),
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy read")),
         }
     }
@@ -177,22 +163,6 @@ impl ProxyBackend {
                 };
                 write_mock_proxy_state(path, &state)
             }
-            #[cfg(windows)]
-            Self::WindowsWinInet => {
-                if is_real_sysproxy_forbidden() {
-                    return Err(OsSysError::CommandFailed(
-                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
-                            .to_string(),
-                    ));
-                }
-                let state = OsProxyState {
-                    enabled: true,
-                    server: Some(endpoint),
-                    bypass: Some(DEFAULT_PROXY_BYPASS.to_string()),
-                    auto_config_url: None,
-                };
-                crate::windows::apply_wininet_proxy_state(&state)
-            }
             #[cfg(target_os = "macos")]
             Self::MacOsNetworkSetup => {
                 if is_real_sysproxy_forbidden() {
@@ -203,7 +173,7 @@ impl ProxyBackend {
                 }
                 crate::macos::enable_macos_proxy_all_services(host, port)
             }
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy enable")),
         }
     }
@@ -216,16 +186,6 @@ impl ProxyBackend {
         let _ = macos_services;
         match self {
             Self::MockFile(path) => write_mock_proxy_state(path, previous),
-            #[cfg(windows)]
-            Self::WindowsWinInet => {
-                if is_real_sysproxy_forbidden() {
-                    return Err(OsSysError::CommandFailed(
-                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
-                            .to_string(),
-                    ));
-                }
-                crate::windows::apply_wininet_proxy_state(previous)
-            }
             #[cfg(target_os = "macos")]
             Self::MacOsNetworkSetup => {
                 if is_real_sysproxy_forbidden() {
@@ -236,7 +196,7 @@ impl ProxyBackend {
                 }
                 crate::macos::restore_macos_proxy_snapshot(macos_services)
             }
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy restore")),
         }
     }
@@ -248,18 +208,6 @@ impl ProxyBackend {
                 current.enabled = false;
                 write_mock_proxy_state(path, &current)
             }
-            #[cfg(windows)]
-            Self::WindowsWinInet => {
-                if is_real_sysproxy_forbidden() {
-                    return Err(OsSysError::CommandFailed(
-                        "real OS system proxy mutation forbidden by NETPANE_FORBID_REAL_SYSPROXY=1"
-                            .to_string(),
-                    ));
-                }
-                let mut current = crate::windows::read_wininet_proxy_state()?;
-                current.enabled = false;
-                crate::windows::apply_wininet_proxy_state(&current)
-            }
             #[cfg(target_os = "macos")]
             Self::MacOsNetworkSetup => {
                 if is_real_sysproxy_forbidden() {
@@ -270,7 +218,7 @@ impl ProxyBackend {
                 }
                 crate::macos::disable_macos_proxy_all_services()
             }
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(not(target_os = "macos"))]
             Self::Unsupported => Err(OsSysError::Unsupported("system proxy disable")),
         }
     }
@@ -442,10 +390,6 @@ pub fn is_process_alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
-    #[cfg(windows)]
-    {
-        crate::windows::is_process_alive(pid)
-    }
     #[cfg(unix)]
     {
         std::process::Command::new("kill")
@@ -455,7 +399,7 @@ pub fn is_process_alive(pid: u32) -> bool {
             .status()
             .is_ok_and(|s| s.success())
     }
-    #[cfg(not(any(windows, unix)))]
+    #[cfg(not(unix))]
     {
         false
     }

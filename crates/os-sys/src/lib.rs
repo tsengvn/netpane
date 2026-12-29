@@ -1,9 +1,6 @@
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod proxy;
-pub mod simulators;
-#[cfg(windows)]
-pub mod windows;
 
 pub use proxy::{
     DEFAULT_PROXY_BYPASS, ENV_FORBID_REAL_SYSPROXY, ENV_OS_PROXY_MOCK_FILE,
@@ -13,10 +10,6 @@ pub use proxy::{
     parse_macos_bypass_output, parse_macos_network_services, parse_macos_proxy_output,
     parse_proxy_server_endpoint, read_journal, read_mock_proxy_state, recover_orphaned_journal,
     restore_from_journal, write_mock_proxy_state,
-};
-pub use simulators::{
-    ENV_SIMULATOR_MOCK, detect_simulators, parse_adb_devices_output,
-    parse_ios_simctl_booted_output, setup_android_emulator_proxy, setup_ios_simulator_ca,
 };
 
 use std::ffi::OsString;
@@ -92,17 +85,6 @@ pub fn der_matches_fingerprint(der_bytes: &[u8], expected_fingerprint_sha256: &s
     sha256_hex(der_bytes) == expected
 }
 
-/// Build the argument vector for `certutil.exe` to install a user-scoped Root CA on Windows.
-#[must_use]
-pub fn build_windows_certutil_install_args(der_path: &Path) -> Vec<OsString> {
-    vec![
-        OsString::from("-user"),
-        OsString::from("-addstore"),
-        OsString::from("Root"),
-        der_path.as_os_str().to_os_string(),
-    ]
-}
-
 /// Build the argument vector for macOS `security verify-cert` (local-only `-L`, no OCSP network fetch).
 #[must_use]
 pub fn build_macos_verify_cert_args(pem_path: &Path) -> Vec<OsString> {
@@ -143,15 +125,11 @@ pub fn system_proxy_supported() -> bool {
 
 #[must_use]
 pub fn default_proxy_controller() -> Box<dyn OsProxyController> {
-    #[cfg(windows)]
-    {
-        Box::new(windows::WindowsProxyController)
-    }
     #[cfg(target_os = "macos")]
     {
         Box::new(macos::MacOsProxyController)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedOsAdapter)
     }
@@ -159,24 +137,20 @@ pub fn default_proxy_controller() -> Box<dyn OsProxyController> {
 
 #[must_use]
 pub fn default_cert_store() -> Box<dyn CertTrustStore> {
-    #[cfg(windows)]
-    {
-        Box::new(windows::WindowsCertTrustStore)
-    }
     #[cfg(target_os = "macos")]
     {
         Box::new(macos::MacOsCertTrustStore)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(target_os = "macos"))]
     {
         Box::new(UnsupportedOsAdapter)
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 struct UnsupportedOsAdapter;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 impl OsProxyController for UnsupportedOsAdapter {
     fn is_supported(&self) -> bool {
         false
@@ -195,7 +169,7 @@ impl OsProxyController for UnsupportedOsAdapter {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 impl CertTrustStore for UnsupportedOsAdapter {
     fn is_supported(&self) -> bool {
         false
@@ -224,11 +198,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_support_on_windows_and_macos() {
+    fn reports_support_on_macos() {
         let controller = default_proxy_controller();
         let cert_store = default_cert_store();
 
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         {
             assert!(system_proxy_supported());
             assert!(controller.is_supported());
@@ -237,7 +211,7 @@ mod tests {
             assert!(cert_store.is_trusted("Netpane Root CA").is_ok());
         }
 
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         {
             assert!(!system_proxy_supported());
             assert!(!controller.is_supported());
@@ -264,20 +238,9 @@ mod tests {
     }
 
     #[test]
-    fn builds_expected_windows_and_macos_command_arguments() {
-        let der = Path::new("/tmp/netpane-root-ca.der");
+    fn builds_expected_macos_command_arguments() {
         let pem = Path::new("/tmp/netpane-root-ca.pem");
-        let home = Path::new("/Users/tester");
-
-        assert_eq!(
-            build_windows_certutil_install_args(der),
-            vec![
-                OsString::from("-user"),
-                OsString::from("-addstore"),
-                OsString::from("Root"),
-                OsString::from("/tmp/netpane-root-ca.der"),
-            ]
-        );
+        let home = Path::new("/tmp/tester-home");
 
         assert_eq!(
             build_macos_verify_cert_args(pem),
@@ -302,17 +265,5 @@ mod tests {
                 OsString::from("/tmp/netpane-root-ca.pem"),
             ]
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_root_store_check_handles_nonexistent_fingerprint_without_spawning()
-    -> Result<(), OsSysError> {
-        let fake_der = b"not-a-real-trusted-root-cert";
-        let fake_fp = sha256_hex(fake_der);
-        let (trusted, detail) = windows::is_ca_trusted(fake_der, &fake_fp)?;
-        assert!(!trusted);
-        assert!(detail.contains("CurrentUser Root"));
-        Ok(())
     }
 }

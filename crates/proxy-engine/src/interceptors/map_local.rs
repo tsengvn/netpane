@@ -6,7 +6,108 @@ use http::header::{HeaderName, HeaderValue};
 use http::{Response, StatusCode, Version, header};
 use proxy_domain::decode_map_local_subpath_segments;
 
+use crate::proxy::ProxyRuntimeState;
 use crate::tee_body::ProxyBody;
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let normalized = normalize_lexical(&abs);
+    if let Ok(canon) = std::fs::canonicalize(&normalized) {
+        return canon;
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = normalized.as_path();
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            let mut resolved = canon_parent;
+            for part in tail.into_iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        cursor = parent;
+    }
+    normalized
+}
+
+fn normalized_path_components(path: &Path) -> Vec<String> {
+    path.components()
+        .filter_map(|c| match c {
+            std::path::Component::CurDir => None,
+            other => Some(other.as_os_str().to_string_lossy().into_owned()),
+        })
+        .collect()
+}
+
+fn paths_equal(a: &Path, b: &Path) -> bool {
+    normalized_path_components(a) == normalized_path_components(b)
+}
+
+/// Reject any `RuleAction::MapLocal` `local_path` that resolves to Netpane's private
+/// `<data_dir>/runtime.json` or Root CA private key (`ca-key.pem` / `netpane-root-ca-key.pem`).
+pub(crate) fn validate_map_local_private_path(
+    state: &ProxyRuntimeState,
+    raw_path: &str,
+) -> Result<(), &'static str> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("map_local.local_path must not be empty");
+    }
+    let resolved = canonicalize_best_effort(Path::new(trimmed));
+    let runtime_file_canon = canonicalize_best_effort(&state.runtime_file);
+    let runtime_json_canon = canonicalize_best_effort(&state.runtime_dir.join("runtime.json"));
+    let runtime_ca_key_canon = canonicalize_best_effort(&state.runtime_dir.join("ca-key.pem"));
+    let runtime_root_ca_key_canon =
+        canonicalize_best_effort(&state.runtime_dir.join(crate::tls::ROOT_CA_KEY_FILENAME));
+
+    if paths_equal(&resolved, &runtime_file_canon)
+        || paths_equal(&resolved, &runtime_json_canon)
+        || paths_equal(&resolved, &runtime_ca_key_canon)
+        || paths_equal(&resolved, &runtime_root_ca_key_canon)
+    {
+        return Err(
+            "map_local.local_path must not target Netpane's private runtime.json or CA key",
+        );
+    }
+
+    if let Some(ca_dir) = state.ca.cert_pem_path().parent() {
+        let ca_key_short = canonicalize_best_effort(&ca_dir.join("ca-key.pem"));
+        let ca_key_full = canonicalize_best_effort(&ca_dir.join(crate::tls::ROOT_CA_KEY_FILENAME));
+        if paths_equal(&resolved, &ca_key_short) || paths_equal(&resolved, &ca_key_full) {
+            return Err(
+                "map_local.local_path must not target Netpane's private runtime.json or CA key",
+            );
+        }
+    }
+
+    Ok(())
+}
 
 /// Maximum local file size served by `MapLocal` (64 MiB) to prevent OOM on huge files.
 pub const MAX_MAP_LOCAL_FILE_BYTES: u64 = 64 * 1024 * 1024;

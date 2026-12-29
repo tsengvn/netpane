@@ -6,6 +6,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use flow_store::export_har_json;
 use proxy_domain::{
     BlockMode, FlowFilterQuery, MatchSpec, RuleAction, RuleEntry, RuleSource, ThrottleProfile,
@@ -175,11 +177,6 @@ enum FfiRuleActionOutput {
     Throttle {
         profile: ThrottleProfile,
     },
-    Script {
-        code: String,
-        intercept_request: bool,
-        intercept_response: bool,
-    },
 }
 
 #[derive(Debug, Serialize)]
@@ -248,15 +245,6 @@ fn to_ffi_rules_snapshot(
                     intercept_response,
                 },
                 RuleAction::Throttle { profile } => FfiRuleActionOutput::Throttle { profile },
-                RuleAction::Script {
-                    code,
-                    intercept_request,
-                    intercept_response,
-                } => FfiRuleActionOutput::Script {
-                    code,
-                    intercept_request,
-                    intercept_response,
-                },
             };
             FfiRuleOutput {
                 id: r.id,
@@ -954,4 +942,653 @@ pub extern "C" fn netpane_ffi_export_har(handle: *mut NetpaneHandle) -> *mut c_c
         }
     }))
     .unwrap_or(std::ptr::null_mut())
+}
+
+#[derive(Debug, Serialize)]
+struct EphemeralVerifyCertOutput {
+    host: String,
+    leaf_der_base64: String,
+    root_ca_der_base64: String,
+    fingerprint_sha256: String,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn netpane_ffi_generate_ephemeral_verify_cert_der(
+    handle: *mut NetpaneHandle,
+    host: *const c_char,
+) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let host_str = c_str_to_opt_string(host)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "verify.netpane.local".to_string());
+        let Some(res) = with_server(handle, |srv| {
+            let ca = srv.ca();
+            ca.generate_ephemeral_verify_cert_der(&host_str)
+                .map(|(leaf_der, root_ca_der)| EphemeralVerifyCertOutput {
+                    host: host_str,
+                    leaf_der_base64: BASE64_STANDARD.encode(leaf_der),
+                    root_ca_der_base64: BASE64_STANDARD.encode(root_ca_der),
+                    fingerprint_sha256: ca.fingerprint_sha256().to_string(),
+                })
+        }) else {
+            return err_to_c_raw("invalid handle");
+        };
+        match res {
+            Ok(out) => json_to_c_raw(&out),
+            Err(err) => err_to_c_raw(err.to_string()),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn netpane_ffi_terminal_env_bundle(handle: *mut NetpaneHandle) -> *mut c_char {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(bundle) = with_server(handle, ProxyServer::terminal_env_bundle) else {
+            return err_to_c_raw("invalid handle");
+        };
+        json_to_c_raw(&bundle)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// # Safety
+/// `fd` must be a valid, open, non-blocking `AF_UNIX` `SOCK_STREAM` socket file descriptor.
+/// On return `0`, ownership of `fd` transfers to the engine and the caller must NOT close it.
+/// On non-zero return, ownership remains with the caller.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netpane_ffi_handle_transparent_flow_fd(
+    handle: *mut NetpaneHandle,
+    fd: i32,
+    target_host: *const c_char,
+    target_port: u16,
+    source_app_id: *const c_char,
+    source_pid: u32,
+) -> i32 {
+    use std::os::unix::io::FromRawFd;
+
+    catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() || fd < 0 || target_port == 0 {
+            return -1;
+        }
+        let Some(host) = c_str_to_opt_string(target_host)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            return -2;
+        };
+        let app_id = c_str_to_opt_string(source_app_id)
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let pid = (source_pid > 0).then_some(source_pid);
+
+        // SAFETY: Caller guarantees `handle` is valid until `netpane_ffi_stop_and_free`.
+        let h = unsafe { &*handle };
+        let Some(rt) = h.runtime.as_ref() else {
+            return -3;
+        };
+        let server_guard = h.server.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(srv) = server_guard.as_ref() else {
+            return -6;
+        };
+        let _guard = rt.enter();
+
+        // SAFETY: Caller transfers ownership of `fd` only when this function returns 0.
+        // Wrap in ManuallyDrop and clone so a failure in `from_std` drops only the
+        // duplicated descriptor and never double-closes the caller's original `fd`.
+        let borrowed =
+            std::mem::ManuallyDrop::new(unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) });
+        if borrowed.set_nonblocking(true).is_err() {
+            return -4;
+        }
+        let Ok(cloned) = borrowed.try_clone() else {
+            return -5;
+        };
+        if cloned.set_nonblocking(true).is_err() {
+            return -5;
+        }
+        let Ok(tokio_stream) = tokio::net::UnixStream::from_std(cloned) else {
+            return -5;
+        };
+        let _handle = srv.spawn_transparent_stream(tokio_stream, host, target_port, app_id, pid);
+        drop(std::mem::ManuallyDrop::into_inner(borrowed));
+        0
+    }))
+    .unwrap_or(-10)
+}
+
+#[cfg(not(unix))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn netpane_ffi_handle_transparent_flow_fd(
+    _handle: *mut NetpaneHandle,
+    _fd: i32,
+    _target_host: *const c_char,
+    _target_port: u16,
+    _source_app_id: *const c_char,
+    _source_pid: u32,
+) -> i32 {
+    -99
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::ffi::CString;
+    use std::os::unix::io::IntoRawFd;
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+    use proxy_domain::{FlowQueryResponse, TerminalEnvBundle};
+    use proxy_engine::app_radar::AppRadarEntry;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+    use rustls::{ClientConfig, RootCertStore, ServerConfig};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+    static FFI_TEST_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    struct HandleGuard(*mut NetpaneHandle);
+
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe { netpane_ffi_stop_and_free(self.0) };
+        }
+    }
+
+    fn take_c_string(ptr: *mut c_char) -> Result<String, Box<dyn std::error::Error>> {
+        if ptr.is_null() {
+            return Err("unexpected NULL C string".into());
+        }
+        let s = unsafe { CStr::from_ptr(ptr) }.to_str()?.to_string();
+        unsafe { netpane_ffi_string_free(ptr) };
+        Ok(s)
+    }
+
+    fn start_test_handle(
+        prefix: &str,
+        ssl_enabled: bool,
+    ) -> Result<(HandleGuard, PathBuf), Box<dyn std::error::Error>> {
+        let seq = FFI_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "netpane-ffi-mas-test-{prefix}-{}-{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let cfg = serde_json::json!({
+            "listen_port": 0,
+            "runtime_dir": dir.to_string_lossy(),
+            "ca_dir": dir.join("ca").to_string_lossy(),
+            "ssl_proxying_enabled": ssl_enabled,
+            "honor_system_bypass": true,
+            "insecure_upstream": true,
+            "load_persisted_rules": false,
+        });
+        let cfg_c = CString::new(cfg.to_string())?;
+        let handle = netpane_ffi_start(cfg_c.as_ptr());
+        if handle.is_null() {
+            return Err("netpane_ffi_start returned NULL".into());
+        }
+        Ok((HandleGuard(handle), dir))
+    }
+
+    fn query_flows_vec(
+        handle: *mut NetpaneHandle,
+    ) -> Result<FlowQueryResponse, Box<dyn std::error::Error>> {
+        let raw = take_c_string(netpane_ffi_query_flows(handle, std::ptr::null()))?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    fn build_self_signed_tls_server_config(
+        host: &str,
+    ) -> Result<(Arc<ServerConfig>, CertificateDer<'static>), Box<dyn std::error::Error>> {
+        proxy_engine::tls::ensure_crypto_provider();
+        let ck = rcgen::generate_simple_self_signed(vec![host.to_string()])?;
+        let cert_der = ck.cert.der().clone();
+        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(ck.key_pair.serialize_der()));
+        let cfg = ServerConfig::builder_with_provider(Arc::new(
+            proxy_engine::tls::ring_crypto_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der.clone()], key_der)?;
+        Ok((Arc::new(cfg), cert_der))
+    }
+
+    fn build_client_tls_config(
+        root_der: CertificateDer<'static>,
+    ) -> Result<Arc<ClientConfig>, Box<dyn std::error::Error>> {
+        proxy_engine::tls::ensure_crypto_provider();
+        let mut roots = RootCertStore::empty();
+        roots.add(root_der)?;
+        let cfg = ClientConfig::builder_with_provider(Arc::new(
+            proxy_engine::tls::ring_crypto_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        Ok(Arc::new(cfg))
+    }
+
+    fn run_async<F>(fut: F) -> Result<(), Box<dyn std::error::Error>>
+    where
+        F: std::future::Future<Output = Result<(), Box<dyn std::error::Error>>>,
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(fut)
+    }
+
+    #[test]
+    fn transparent_flow_fd_routes_tls_sni_blind_when_mitm_off()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (guard, dir) = start_test_handle("tls-blind", false)?;
+        run_async(async {
+            let (srv_cfg, srv_cert_der) = build_self_signed_tls_server_config("localhost")?;
+            let acceptor = TlsAcceptor::from(srv_cfg);
+
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            let server_task = tokio::spawn(async move {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let mut req_buf = [0u8; 256];
+                let _ = tls.read(&mut req_buf).await;
+                let _ = tls
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nblind",
+                    )
+                    .await;
+                let _ = tls.shutdown().await;
+            });
+
+            let (client_std, engine_std) = StdUnixStream::pair()?;
+            client_std.set_nonblocking(true)?;
+            let engine_fd = engine_std.into_raw_fd();
+            let target_host = CString::new("127.0.0.1")?;
+            let app_id = CString::new("com.apple.Safari")?;
+            let rc = unsafe {
+                netpane_ffi_handle_transparent_flow_fd(
+                    guard.0,
+                    engine_fd,
+                    target_host.as_ptr(),
+                    port,
+                    app_id.as_ptr(),
+                    5150,
+                )
+            };
+            assert_eq!(rc, 0);
+
+            let client_io = tokio::net::UnixStream::from_std(client_std)?;
+            let connector = TlsConnector::from(build_client_tls_config(srv_cert_der)?);
+            let mut tls = connector
+                .connect(ServerName::try_from("localhost".to_string())?, client_io)
+                .await?;
+            tls.write_all(b"GET /check HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await?;
+            let mut response = Vec::new();
+            tls.read_to_end(&mut response).await?;
+            let resp_str = String::from_utf8_lossy(&response);
+            assert!(
+                resp_str.ends_with("blind"),
+                "unexpected response: {resp_str}"
+            );
+            let _ = server_task.await;
+
+            let mut matched = None;
+            for _ in 0..40 {
+                let res = query_flows_vec(guard.0)?;
+                if let Some(f) = res.flows.first() {
+                    matched = Some(f.clone());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let flow = matched.ok_or("expected blind transparent flow to be recorded")?;
+            assert!(!flow.mitm_decrypted);
+            assert_eq!(flow.sni.as_deref(), Some("localhost"));
+            assert_eq!(flow.client_app_id.as_deref(), Some("com.apple.Safari"));
+            Ok(())
+        })?;
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn transparent_flow_fd_decrypts_mitm_and_applies_map_response()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (guard, dir) = start_test_handle("tls-mitm-map", true)?;
+        run_async(async {
+            let rule_json = serde_json::json!({
+                "id": "rule-mas-mock",
+                "name": "Mock HTTPS Response",
+                "enabled": true,
+                "priority": 100,
+                "match_spec": {
+                    "host_glob": "mock.mas.local",
+                    "path_glob": "/v1/status",
+                    "method": "GET"
+                },
+                "action": {
+                    "kind": "map_response",
+                    "status_code": 200,
+                    "headers": [["Content-Type", "application/json"]],
+                    "body_utf8": "{\"mocked\":true}"
+                }
+            });
+            let rule_c = CString::new(rule_json.to_string())?;
+            let _ = take_c_string(netpane_ffi_upsert_rule(guard.0, rule_c.as_ptr()))?;
+
+            let verify_host = CString::new("verify.netpane.local")?;
+            let verify_json = take_c_string(netpane_ffi_generate_ephemeral_verify_cert_der(
+                guard.0,
+                verify_host.as_ptr(),
+            ))?;
+            let verify_val: serde_json::Value = serde_json::from_str(&verify_json)?;
+            let root_b64 = verify_val["root_ca_der_base64"]
+                .as_str()
+                .ok_or("missing root_ca_der_base64")?;
+            let root_der = CertificateDer::from(BASE64_STANDARD.decode(root_b64)?);
+
+            let (client_std, engine_std) = StdUnixStream::pair()?;
+            client_std.set_nonblocking(true)?;
+            let engine_fd = engine_std.into_raw_fd();
+            let target_host = CString::new("mock.mas.local")?;
+            let app_id = CString::new("com.example.Client")?;
+            let rc = unsafe {
+                netpane_ffi_handle_transparent_flow_fd(
+                    guard.0,
+                    engine_fd,
+                    target_host.as_ptr(),
+                    443,
+                    app_id.as_ptr(),
+                    9001,
+                )
+            };
+            assert_eq!(rc, 0);
+
+            let client_io = tokio::net::UnixStream::from_std(client_std)?;
+            let connector = TlsConnector::from(build_client_tls_config(root_der)?);
+            let mut tls = connector
+                .connect(
+                    ServerName::try_from("mock.mas.local".to_string())?,
+                    client_io,
+                )
+                .await?;
+            tls.write_all(
+                b"GET /v1/status HTTP/1.1\r\nHost: mock.mas.local\r\nConnection: close\r\n\r\n",
+            )
+            .await?;
+            let mut response = Vec::new();
+            tls.read_to_end(&mut response).await?;
+            let resp_str = String::from_utf8_lossy(&response);
+            assert!(
+                resp_str.contains(r#"{"mocked":true}"#),
+                "expected mocked body, got: {resp_str}"
+            );
+            Ok(())
+        })?;
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn transparent_flow_fd_routes_plain_http_and_records_source_app_id()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (guard, dir) = start_test_handle("plain-http", false)?;
+        assert_eq!(netpane_ffi_set_app_radar_enabled(guard.0, true), 0);
+        run_async(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            let server_task = tokio::spawn(async move {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut req_buf = [0u8; 512];
+                let _ = sock.read(&mut req_buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+                    )
+                    .await;
+                let _ = sock.shutdown().await;
+            });
+
+            let (client_std, engine_std) = StdUnixStream::pair()?;
+            client_std.set_nonblocking(true)?;
+            let engine_fd = engine_std.into_raw_fd();
+            let target_host = CString::new("127.0.0.1")?;
+            let app_id = CString::new("com.example.App")?;
+            let rc = unsafe {
+                netpane_ffi_handle_transparent_flow_fd(
+                    guard.0,
+                    engine_fd,
+                    target_host.as_ptr(),
+                    port,
+                    app_id.as_ptr(),
+                    4242,
+                )
+            };
+            assert_eq!(rc, 0);
+
+            let mut client_io = tokio::net::UnixStream::from_std(client_std)?;
+            client_io
+                .write_all(b"GET /hello HTTP/1.1\r\nConnection: close\r\n\r\n")
+                .await?;
+            let mut resp = Vec::new();
+            client_io.read_to_end(&mut resp).await?;
+            let resp_str = String::from_utf8_lossy(&resp);
+            assert!(
+                resp_str.ends_with("hello"),
+                "unexpected response: {resp_str}"
+            );
+            let _ = server_task.await;
+
+            let mut flow_opt = None;
+            for _ in 0..40 {
+                let q = query_flows_vec(guard.0)?;
+                if let Some(f) = q.flows.first()
+                    && f.status_code == Some(200)
+                {
+                    flow_opt = Some(f.clone());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let flow = flow_opt.ok_or("expected plain HTTP transparent flow")?;
+            assert_eq!(flow.client_app_id.as_deref(), Some("com.example.App"));
+            assert_eq!(flow.client_pid, Some(4242));
+
+            let radar_raw = take_c_string(netpane_ffi_app_radar_snapshot(guard.0))?;
+            let radar: Vec<AppRadarEntry> = serde_json::from_str(&radar_raw)?;
+            let entry = radar
+                .iter()
+                .find(|e| e.pid == 4242 && e.app_id.as_deref() == Some("com.example.App"))
+                .ok_or("expected AppRadarEntry for com.example.App (pid 4242)")?;
+            assert!(entry.total_rx_bytes > 0);
+            Ok(())
+        })?;
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn transparent_flow_fd_app_radar_zero_overhead_when_disabled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (guard, dir) = start_test_handle("radar-off", false)?;
+        assert_eq!(netpane_ffi_set_app_radar_enabled(guard.0, false), 0);
+        run_async(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            let server_task = tokio::spawn(async move {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut req_buf = [0u8; 512];
+                let _ = sock.read(&mut req_buf).await;
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+                let _ = sock.shutdown().await;
+            });
+
+            let (client_std, engine_std) = StdUnixStream::pair()?;
+            client_std.set_nonblocking(true)?;
+            let target_host = CString::new("127.0.0.1")?;
+            let app_id = CString::new("com.example.Quiet")?;
+            let rc = unsafe {
+                netpane_ffi_handle_transparent_flow_fd(
+                    guard.0,
+                    engine_std.into_raw_fd(),
+                    target_host.as_ptr(),
+                    port,
+                    app_id.as_ptr(),
+                    7777,
+                )
+            };
+            assert_eq!(rc, 0);
+
+            let mut client_io = tokio::net::UnixStream::from_std(client_std)?;
+            client_io
+                .write_all(b"GET /quiet HTTP/1.1\r\nConnection: close\r\n\r\n")
+                .await?;
+            let mut resp = Vec::new();
+            client_io.read_to_end(&mut resp).await?;
+            let _ = server_task.await;
+
+            let radar_raw = take_c_string(netpane_ffi_app_radar_snapshot(guard.0))?;
+            let radar: Vec<AppRadarEntry> = serde_json::from_str(&radar_raw)?;
+            assert!(
+                radar.is_empty(),
+                "expected empty AppRadar snapshot when OFF"
+            );
+            Ok(())
+        })?;
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_env_bundle_includes_all_proxy_and_escapes_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (guard, dir) = start_test_handle("term-env", false)?;
+        let raw = take_c_string(netpane_ffi_terminal_env_bundle(guard.0))?;
+        let bundle: TerminalEnvBundle = serde_json::from_str(&raw)?;
+        assert!(
+            bundle
+                .bash_zsh
+                .contains(&format!("export ALL_PROXY='{}'", bundle.proxy_url))
+        );
+        assert!(
+            bundle
+                .bash_zsh
+                .contains(&format!("export HTTP_PROXY='{}'", bundle.proxy_url))
+        );
+        assert!(
+            bundle
+                .bash_zsh
+                .contains(&format!("export HTTPS_PROXY='{}'", bundle.proxy_url))
+        );
+        assert!(
+            bundle
+                .bash_zsh
+                .contains("export NO_PROXY='localhost,127.0.0.1,::1'")
+        );
+
+        let escaped = proxy_domain::build_terminal_env_bundle(9090, "/tmp/O'Brien dir/ca.pem");
+        assert!(
+            escaped
+                .bash_zsh
+                .contains("export ALL_PROXY='http://127.0.0.1:9090'")
+        );
+        assert!(escaped.bash_zsh.contains("'/tmp/O'\\''Brien dir/ca.pem'"));
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn transparent_flow_fd_preserves_caller_fd_on_error() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::os::unix::io::AsRawFd;
+
+        const F_GETFD: i32 = 1;
+        unsafe extern "C" {
+            fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        }
+
+        let (guard, dir) = start_test_handle("fd-err-contract", false)?;
+        let (_peer, engine_std) = StdUnixStream::pair()?;
+        let raw_fd = engine_std.as_raw_fd();
+        let valid_host = CString::new("example.com")?;
+        let empty_host = CString::new("")?;
+
+        // Null handle must fail and leave caller FD open.
+        let rc_null = unsafe {
+            netpane_ffi_handle_transparent_flow_fd(
+                std::ptr::null_mut(),
+                raw_fd,
+                valid_host.as_ptr(),
+                443,
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_ne!(rc_null, 0);
+        assert!(unsafe { fcntl(raw_fd, F_GETFD) } >= 0);
+
+        // Zero port must fail and leave caller FD open.
+        let rc_port = unsafe {
+            netpane_ffi_handle_transparent_flow_fd(
+                guard.0,
+                raw_fd,
+                valid_host.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_ne!(rc_port, 0);
+        assert!(unsafe { fcntl(raw_fd, F_GETFD) } >= 0);
+
+        // Empty host must fail and leave caller FD open.
+        let rc_host = unsafe {
+            netpane_ffi_handle_transparent_flow_fd(
+                guard.0,
+                raw_fd,
+                empty_host.as_ptr(),
+                443,
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_ne!(rc_host, 0);
+        assert!(unsafe { fcntl(raw_fd, F_GETFD) } >= 0);
+
+        // Caller retains ownership and closes cleanly via Drop.
+        drop(engine_std);
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

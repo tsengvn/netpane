@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppRadarEntry {
     pub pid: u32,
+    #[serde(default)]
+    pub app_id: Option<String>,
     pub path: Option<String>,
     pub tx_bytes_per_sec: f64,
     pub rx_bytes_per_sec: f64,
@@ -23,12 +25,13 @@ struct PidCounters {
     last_tx_bytes: u64,
     last_rx_bytes: u64,
     active_flows: u64,
+    app_id: Option<String>,
     path: Option<String>,
 }
 
 #[derive(Debug)]
 struct RadarInner {
-    by_pid: HashMap<u32, PidCounters>,
+    by_key: HashMap<(u32, Option<String>), PidCounters>,
     last_snapshot_at: Instant,
 }
 
@@ -53,16 +56,32 @@ impl AppRadarTracker {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(RadarInner {
-                by_pid: HashMap::new(),
+                by_key: HashMap::new(),
                 last_snapshot_at: Instant::now(),
             }),
         }
     }
 
     pub fn record_flow_bytes(&self, pid: u32, tx_bytes: u64, rx_bytes: u64) {
+        self.record_flow_bytes_with_app(pid, None, tx_bytes, rx_bytes);
+    }
+
+    pub fn record_flow_bytes_with_app(
+        &self,
+        pid: u32,
+        app_id: Option<&str>,
+        tx_bytes: u64,
+        rx_bytes: u64,
+    ) {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let entry = guard.by_pid.entry(pid).or_insert_with(|| PidCounters {
-            path: resolve_pid_path(pid),
+        let key = (pid, app_id.map(ToString::to_string));
+        let entry = guard.by_key.entry(key).or_insert_with(|| PidCounters {
+            app_id: app_id.map(ToString::to_string),
+            path: if app_id.is_none() && pid > 0 {
+                resolve_pid_path(pid)
+            } else {
+                None
+            },
             ..PidCounters::default()
         });
         entry.total_tx_bytes = entry.total_tx_bytes.saturating_add(tx_bytes);
@@ -81,15 +100,16 @@ impl AppRadarTracker {
         guard.last_snapshot_at = now;
 
         let mut out: Vec<AppRadarEntry> = guard
-            .by_pid
+            .by_key
             .iter_mut()
-            .map(|(&pid, c)| {
+            .map(|((pid, _), c)| {
                 let d_tx = c.total_tx_bytes.saturating_sub(c.last_tx_bytes);
                 let d_rx = c.total_rx_bytes.saturating_sub(c.last_rx_bytes);
                 c.last_tx_bytes = c.total_tx_bytes;
                 c.last_rx_bytes = c.total_rx_bytes;
                 AppRadarEntry {
-                    pid,
+                    pid: *pid,
+                    app_id: c.app_id.clone(),
                     path: c.path.clone(),
                     tx_bytes_per_sec: (d_tx as f64) / elapsed_secs,
                     rx_bytes_per_sec: (d_rx as f64) / elapsed_secs,
@@ -116,7 +136,7 @@ impl AppRadarTracker {
 
     pub fn clear(&self) {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.by_pid.clear();
+        guard.by_key.clear();
         guard.last_snapshot_at = Instant::now();
     }
 }

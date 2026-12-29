@@ -1,0 +1,922 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A3905BC26CF35DF08DBA3C38 /* AppGroupStorage.swift */ = {isa = PBXBuildFile; fileRef = 1CD94F8F0FC450508A9D9A3D /* AppGroupStorage.swift */; };
+		8E0C020C69FF574CB5A0C63D /* DistributionMode.swift */ = {isa = PBXBuildFile; fileRef = 56D10973E54755A2A680EBFF /* DistributionMode.swift */; };
+		6928904187C25C75A889AB9B /* FlowBatcher.swift */ = {isa = PBXBuildFile; fileRef = 62096138389F56C3BA888220 /* FlowBatcher.swift */; };
+		10B07761F74156B6B4A3E57D /* Models.swift */ = {isa = PBXBuildFile; fileRef = C2340618867159D292D92EB9 /* Models.swift */; };
+		0BC24A893DAF52018E56B05F /* NetpaneEngineClient.swift */ = {isa = PBXBuildFile; fileRef = C1B46C3B64E45FF48F106007 /* NetpaneEngineClient.swift */; };
+		38AA4712455459DE8FC754BD /* ProfileVault.swift */ = {isa = PBXBuildFile; fileRef = 6AA8495646145A4F9EB766F8 /* ProfileVault.swift */; };
+		AB1838250F74568D83D93811 /* ProviderIPCProtocol.swift */ = {isa = PBXBuildFile; fileRef = D2990AC56E265826A0F822AC /* ProviderIPCProtocol.swift */; };
+		DC12649AA1155C819AB26B61 /* ProxyURIParser.swift */ = {isa = PBXBuildFile; fileRef = 148C88EBB7E85C5EA0B583C3 /* ProxyURIParser.swift */; };
+		0D405321DCE658E5B8B1E8CD /* RootCATrustVerifier.swift */ = {isa = PBXBuildFile; fileRef = 1546AAF086C65A3A95802AA4 /* RootCATrustVerifier.swift */; };
+		CE14184AA4E5523E8A75F383 /* SecretStore.swift */ = {isa = PBXBuildFile; fileRef = F0D37731C8A151E4A2DEE549 /* SecretStore.swift */; };
+		AFFABC7062E25B6CAFD0135E /* SecurityScopedBookmarkStore.swift */ = {isa = PBXBuildFile; fileRef = F7E5B47BEFDD55C5AA24D13C /* SecurityScopedBookmarkStore.swift */; };
+		506F1A2720B35A17ACC191DD /* TerminalEnvHelper.swift */ = {isa = PBXBuildFile; fileRef = F6845D5E60195D14A7895811 /* TerminalEnvHelper.swift */; };
+		2EB6EEEBE47252EFA30AAF72 /* TransparentFlowBridge.swift */ = {isa = PBXBuildFile; fileRef = 9E1EC799603B5EEDB4C3DF15 /* TransparentFlowBridge.swift */; };
+		0644AD1D1CD350A18B6D5636 /* TransparentProxyManagerController.swift */ = {isa = PBXBuildFile; fileRef = 997C4F3A3DDE59D9A7D4A6D3 /* TransparentProxyManagerController.swift */; };
+		AB4B9659B43A54D39D2A0D40 /* TransparentProxyProvider.swift */ = {isa = PBXBuildFile; fileRef = 79CCE44C2F1B55109FFEB48F /* TransparentProxyProvider.swift */; };
+		14AF5ED67C3D5442926BB5C4 /* AddProxySheetView.swift */ = {isa = PBXBuildFile; fileRef = FD24F3E6F93C510EABAE01C4 /* AddProxySheetView.swift */; };
+		1AC014D856535560A078B6B6 /* AppState.swift */ = {isa = PBXBuildFile; fileRef = 60D7CAEF50245A1AB56ED6C7 /* AppState.swift */; };
+		BA9FBC1D03E05F80BF67B253 /* FlowTableView.swift */ = {isa = PBXBuildFile; fileRef = 85EC0E6A42D055CBB6C5A16B /* FlowTableView.swift */; };
+		6F9496BD73F253BCB6134C99 /* MapResponseCodeEditor.swift */ = {isa = PBXBuildFile; fileRef = 2EB8DEF664195A16AAB4DED9 /* MapResponseCodeEditor.swift */; };
+		51DE16A00BDC57A2B5340A95 /* MenuBarPopoverView.swift */ = {isa = PBXBuildFile; fileRef = 547837F8F0FC5B3197D05E07 /* MenuBarPopoverView.swift */; };
+		0026046F3FD95D469990916C /* NetpaneApp.swift */ = {isa = PBXBuildFile; fileRef = 0327AB12EEA358A8812AFC62 /* NetpaneApp.swift */; };
+		B5CC64F401BF52D1B571C021 /* SettingsView.swift */ = {isa = PBXBuildFile; fileRef = DB325E00083B5029B8CC810E /* SettingsView.swift */; };
+		AD8B5A976C1D56D69B784FCA /* SplitStudioView.swift */ = {isa = PBXBuildFile; fileRef = 86417FBA4F245739BD61BBEA /* SplitStudioView.swift */; };
+		45F6E6D2DD1C519681538071 /* Theme.swift */ = {isa = PBXBuildFile; fileRef = 9DDC17A4D888598F80BA864D /* Theme.swift */; };
+		588E157A99F55FE79A3A6261 /* UIVerifyRenderer.swift */ = {isa = PBXBuildFile; fileRef = 87395EE9B6B051F0AA1C040D /* UIVerifyRenderer.swift */; };
+		F49A15B4E12A5230B6D58E99 /* main.swift */ = {isa = PBXBuildFile; fileRef = 2E9EBFE97094597C9AA8A082 /* main.swift */; };
+		BF0A7F25136D5F2AB6DC6934 /* AddProxySheetView.swift */ = {isa = PBXBuildFile; fileRef = FD24F3E6F93C510EABAE01C4 /* AddProxySheetView.swift */; };
+		4BDA452823685BF2850DAFA4 /* AppState.swift */ = {isa = PBXBuildFile; fileRef = 60D7CAEF50245A1AB56ED6C7 /* AppState.swift */; };
+		1BB86F059C9154419DE72B01 /* FlowTableView.swift */ = {isa = PBXBuildFile; fileRef = 85EC0E6A42D055CBB6C5A16B /* FlowTableView.swift */; };
+		6B2DDAD5A99B5F91A056105E /* MapResponseCodeEditor.swift */ = {isa = PBXBuildFile; fileRef = 2EB8DEF664195A16AAB4DED9 /* MapResponseCodeEditor.swift */; };
+		CC77415E50225F70915298DB /* MenuBarPopoverView.swift */ = {isa = PBXBuildFile; fileRef = 547837F8F0FC5B3197D05E07 /* MenuBarPopoverView.swift */; };
+		E6B5960FE882574FAD8DEA88 /* NetpaneApp.swift */ = {isa = PBXBuildFile; fileRef = 0327AB12EEA358A8812AFC62 /* NetpaneApp.swift */; };
+		DE10BB50B4E858C3A1124213 /* SettingsView.swift */ = {isa = PBXBuildFile; fileRef = DB325E00083B5029B8CC810E /* SettingsView.swift */; };
+		7EA145948FBB5C418772C0CD /* SplitStudioView.swift */ = {isa = PBXBuildFile; fileRef = 86417FBA4F245739BD61BBEA /* SplitStudioView.swift */; };
+		0FD8D8CF1A225D2DA50C23F5 /* Theme.swift */ = {isa = PBXBuildFile; fileRef = 9DDC17A4D888598F80BA864D /* Theme.swift */; };
+		206D1F2E27B35C2D86A7B9FC /* UIVerifyRenderer.swift */ = {isa = PBXBuildFile; fileRef = 87395EE9B6B051F0AA1C040D /* UIVerifyRenderer.swift */; };
+		FAC055C5595E5FE5A59AF79C /* main.swift */ = {isa = PBXBuildFile; fileRef = 2E9EBFE97094597C9AA8A082 /* main.swift */; };
+		8E8AB7CA7652571E89C57597 /* PrivacyInfo.xcprivacy */ = {isa = PBXBuildFile; fileRef = 971E34FB2D695B6A8B84480C /* PrivacyInfo.xcprivacy */; };
+		5D0D893951F95053B588C669 /* AppIcon.icns */ = {isa = PBXBuildFile; fileRef = 9C993AF99445512E8BE0AFB2 /* AppIcon.icns */; };
+		AFD5B2FC7E9355619FDAB93E /* MenuBarPrism.png */ = {isa = PBXBuildFile; fileRef = 4067DFE427BF5E6F9238906E /* MenuBarPrism.png */; };
+		D57AE07E927951929D359E26 /* MenuBarPrism@2x.png */ = {isa = PBXBuildFile; fileRef = 3C047FBE29F15FE5A1417CF0 /* MenuBarPrism@2x.png */; };
+		93A13F4A7B3557C1A1D23435 /* NetpaneBadge.png */ = {isa = PBXBuildFile; fileRef = D3A8C5A17ABA5457B19F4762 /* NetpaneBadge.png */; };
+		351A3A28984059188065F4CC /* PrivacyInfo.xcprivacy */ = {isa = PBXBuildFile; fileRef = 3F05B0E38589503AAFE7E507 /* PrivacyInfo.xcprivacy */; };
+		185FF0113797521487DC4FE7 /* AppIcon.icns */ = {isa = PBXBuildFile; fileRef = 9C993AF99445512E8BE0AFB2 /* AppIcon.icns */; };
+		51246797CEB85374A66C3ED0 /* MenuBarPrism.png */ = {isa = PBXBuildFile; fileRef = 4067DFE427BF5E6F9238906E /* MenuBarPrism.png */; };
+		FD804426713B5CADAD9D133C /* MenuBarPrism@2x.png */ = {isa = PBXBuildFile; fileRef = 3C047FBE29F15FE5A1417CF0 /* MenuBarPrism@2x.png */; };
+		96057C90DBE35EBDA0AA30E7 /* NetpaneBadge.png */ = {isa = PBXBuildFile; fileRef = D3A8C5A17ABA5457B19F4762 /* NetpaneBadge.png */; };
+		AFE2C8BC450B5DC396C78DFA /* libNetpaneCore.a */ = {isa = PBXBuildFile; fileRef = B1EFD60F409E5D5FAA9939B0 /* libNetpaneCore.a */; };
+		C972A2ADCABB5A428B872F95 /* libnetpane_ffi.a */ = {isa = PBXBuildFile; fileRef = F853FB8F77235759A7C970E6 /* libnetpane_ffi.a */; };
+		795CD8078FEA5422B5A22C45 /* NetworkExtension.framework */ = {isa = PBXBuildFile; fileRef = BEFA8B4C649051F6A4F5F37A /* NetworkExtension.framework */; };
+		7D7FF2B32FE05FBF8D52B59E /* Network.framework */ = {isa = PBXBuildFile; fileRef = 5A1CC6DD3A115FC086750482 /* Network.framework */; };
+		20E2A7E898315C15A4636481 /* Security.framework */ = {isa = PBXBuildFile; fileRef = 15BCDDBBF66558CB8B86E1AF /* Security.framework */; };
+		9EBD7ADA47EF54F8A0911341 /* SystemConfiguration.framework */ = {isa = PBXBuildFile; fileRef = 816EF5B032D4579C84D1A94E /* SystemConfiguration.framework */; };
+		F91585C0E261507D8837A953 /* CoreFoundation.framework */ = {isa = PBXBuildFile; fileRef = 31536F0833E35B8D9F4D26B4 /* CoreFoundation.framework */; };
+		A112F0E177855390B2BE8EAD /* libNetpaneCore.a */ = {isa = PBXBuildFile; fileRef = B1EFD60F409E5D5FAA9939B0 /* libNetpaneCore.a */; };
+		B2D0D81295CA5732AD6D7B93 /* libnetpane_ffi.a */ = {isa = PBXBuildFile; fileRef = F853FB8F77235759A7C970E6 /* libnetpane_ffi.a */; };
+		FBFCFE5A2147594496D55914 /* AppKit.framework */ = {isa = PBXBuildFile; fileRef = FD139A1DCFE65D26BF9DF93E /* AppKit.framework */; };
+		17FD967523BC5535A0A5DFD1 /* SwiftUI.framework */ = {isa = PBXBuildFile; fileRef = 0AFCE6D3ABB55F108E289E96 /* SwiftUI.framework */; };
+		A2B48844EFE058649E374055 /* NetworkExtension.framework */ = {isa = PBXBuildFile; fileRef = BEFA8B4C649051F6A4F5F37A /* NetworkExtension.framework */; };
+		5C2C02EEAC9D5802B161052C /* Network.framework */ = {isa = PBXBuildFile; fileRef = 5A1CC6DD3A115FC086750482 /* Network.framework */; };
+		B0629709A883528BB6786AE1 /* Security.framework */ = {isa = PBXBuildFile; fileRef = 15BCDDBBF66558CB8B86E1AF /* Security.framework */; };
+		421BABB88F6F56B8A2224920 /* ServiceManagement.framework */ = {isa = PBXBuildFile; fileRef = E27331D9D8EC5F1D853AED8E /* ServiceManagement.framework */; };
+		64B93FCE368557318E5C94E4 /* SystemConfiguration.framework */ = {isa = PBXBuildFile; fileRef = 816EF5B032D4579C84D1A94E /* SystemConfiguration.framework */; };
+		879917BAF30B5E41AC979B83 /* CoreFoundation.framework */ = {isa = PBXBuildFile; fileRef = 31536F0833E35B8D9F4D26B4 /* CoreFoundation.framework */; };
+		6A72A78000D052448847702A /* libNetpaneCore.a */ = {isa = PBXBuildFile; fileRef = B1EFD60F409E5D5FAA9939B0 /* libNetpaneCore.a */; };
+		AEA7DAB2CECC5ACEACD9325E /* libnetpane_ffi.a */ = {isa = PBXBuildFile; fileRef = F853FB8F77235759A7C970E6 /* libnetpane_ffi.a */; };
+		2C17748140F8529293B1FFCC /* AppKit.framework */ = {isa = PBXBuildFile; fileRef = FD139A1DCFE65D26BF9DF93E /* AppKit.framework */; };
+		27E269EE29845F6BB7EDC287 /* SwiftUI.framework */ = {isa = PBXBuildFile; fileRef = 0AFCE6D3ABB55F108E289E96 /* SwiftUI.framework */; };
+		84A6B03A50235E929D6B65C3 /* NetworkExtension.framework */ = {isa = PBXBuildFile; fileRef = BEFA8B4C649051F6A4F5F37A /* NetworkExtension.framework */; };
+		7BB02C927D815908A4B6D077 /* Network.framework */ = {isa = PBXBuildFile; fileRef = 5A1CC6DD3A115FC086750482 /* Network.framework */; };
+		B05338DF617852A68EB2A566 /* Security.framework */ = {isa = PBXBuildFile; fileRef = 15BCDDBBF66558CB8B86E1AF /* Security.framework */; };
+		0F1A469D552C5C8FA3B6B3BC /* ServiceManagement.framework */ = {isa = PBXBuildFile; fileRef = E27331D9D8EC5F1D853AED8E /* ServiceManagement.framework */; };
+		E5CBB54D13C0590983F6667E /* SystemConfiguration.framework */ = {isa = PBXBuildFile; fileRef = 816EF5B032D4579C84D1A94E /* SystemConfiguration.framework */; };
+		53D626838CC65A95A9CA03A3 /* CoreFoundation.framework */ = {isa = PBXBuildFile; fileRef = 31536F0833E35B8D9F4D26B4 /* CoreFoundation.framework */; };
+		17183A6674245E60BEF613D2 /* NetpaneProxyExtension.appex */ = {isa = PBXBuildFile; fileRef = 9FE2DB1E56555AA88D0BBC71 /* NetpaneProxyExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, CodeSignOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		30A17396CA13508FB0BD6B81 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC2FC2107AC15AEC81436721 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 70789E8BDCEC5514BF98ECCB;
+			remoteInfo = NetpaneCore;
+		};
+		E5EBA0887D325CAFB81864DF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC2FC2107AC15AEC81436721 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 70789E8BDCEC5514BF98ECCB;
+			remoteInfo = NetpaneCore;
+		};
+		ED29F5F8F11A5B73B8B16D43 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC2FC2107AC15AEC81436721 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 61F5EDE48D6755E89A2C322B;
+			remoteInfo = NetpaneProxyExtension;
+		};
+		9C470D2FB3615482A721BED6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC2FC2107AC15AEC81436721 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 70789E8BDCEC5514BF98ECCB;
+			remoteInfo = NetpaneCore;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		6AFBBE8E7C6B597189598D30 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				17183A6674245E60BEF613D2 /* NetpaneProxyExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		0327AB12EEA358A8812AFC62 /* NetpaneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NetpaneApp.swift; path = NetpaneApp/Sources/Netpane/NetpaneApp.swift; sourceTree = "<group>"; };
+		0AFCE6D3ABB55F108E289E96 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		148C88EBB7E85C5EA0B583C3 /* ProxyURIParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProxyURIParser.swift; path = NetpaneApp/Sources/NetpaneCore/ProxyURIParser.swift; sourceTree = "<group>"; };
+		1546AAF086C65A3A95802AA4 /* RootCATrustVerifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = RootCATrustVerifier.swift; path = NetpaneApp/Sources/NetpaneCore/RootCATrustVerifier.swift; sourceTree = "<group>"; };
+		15BCDDBBF66558CB8B86E1AF /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		1CD94F8F0FC450508A9D9A3D /* AppGroupStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppGroupStorage.swift; path = NetpaneApp/Sources/NetpaneCore/AppGroupStorage.swift; sourceTree = "<group>"; };
+		2B7B0408F8D1590EADCA2F93 /* NetpaneMAS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = NetpaneMAS.entitlements; path = NetpaneApp/Entitlements/NetpaneMAS.entitlements; sourceTree = "<group>"; };
+		2E9EBFE97094597C9AA8A082 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = main.swift; path = NetpaneApp/Sources/Netpane/main.swift; sourceTree = "<group>"; };
+		2EB8DEF664195A16AAB4DED9 /* MapResponseCodeEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MapResponseCodeEditor.swift; path = NetpaneApp/Sources/Netpane/MapResponseCodeEditor.swift; sourceTree = "<group>"; };
+		31536F0833E35B8D9F4D26B4 /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
+		3C047FBE29F15FE5A1417CF0 /* MenuBarPrism@2x.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = "MenuBarPrism@2x.png"; path = "NetpaneApp/Resources/MenuBarPrism@2x.png"; sourceTree = "<group>"; };
+		3F05B0E38589503AAFE7E507 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = NetpaneApp/Resources/Privacy/App/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		4067DFE427BF5E6F9238906E /* MenuBarPrism.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = MenuBarPrism.png; path = NetpaneApp/Resources/MenuBarPrism.png; sourceTree = "<group>"; };
+		547837F8F0FC5B3197D05E07 /* MenuBarPopoverView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = MenuBarPopoverView.swift; path = NetpaneApp/Sources/Netpane/MenuBarPopoverView.swift; sourceTree = "<group>"; };
+		56D10973E54755A2A680EBFF /* DistributionMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = DistributionMode.swift; path = NetpaneApp/Sources/NetpaneCore/DistributionMode.swift; sourceTree = "<group>"; };
+		5A1CC6DD3A115FC086750482 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		5F04A4414D8B5B289D63F24F /* NetpaneDirect.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = NetpaneDirect.entitlements; path = NetpaneApp/Entitlements/NetpaneDirect.entitlements; sourceTree = "<group>"; };
+		60D7CAEF50245A1AB56ED6C7 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppState.swift; path = NetpaneApp/Sources/Netpane/AppState.swift; sourceTree = "<group>"; };
+		62096138389F56C3BA888220 /* FlowBatcher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FlowBatcher.swift; path = NetpaneApp/Sources/NetpaneCore/FlowBatcher.swift; sourceTree = "<group>"; };
+		62DAE693A94B5CF1B85A277B /* module.modulemap */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.module-map; name = module.modulemap; path = NetpaneApp/Sources/CNetpaneFFI/module.modulemap; sourceTree = "<group>"; };
+		6AA8495646145A4F9EB766F8 /* ProfileVault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProfileVault.swift; path = NetpaneApp/Sources/NetpaneCore/ProfileVault.swift; sourceTree = "<group>"; };
+		79CCE44C2F1B55109FFEB48F /* TransparentProxyProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TransparentProxyProvider.swift; path = NetpaneApp/Sources/NetpaneProxyExtension/TransparentProxyProvider.swift; sourceTree = "<group>"; };
+		7A6F6C636CC7589DBA5E8ED1 /* Netpane.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Netpane.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		816EF5B032D4579C84D1A94E /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
+		85EC0E6A42D055CBB6C5A16B /* FlowTableView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = FlowTableView.swift; path = NetpaneApp/Sources/Netpane/FlowTableView.swift; sourceTree = "<group>"; };
+		86417FBA4F245739BD61BBEA /* SplitStudioView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SplitStudioView.swift; path = NetpaneApp/Sources/Netpane/SplitStudioView.swift; sourceTree = "<group>"; };
+		87395EE9B6B051F0AA1C040D /* UIVerifyRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = UIVerifyRenderer.swift; path = NetpaneApp/Sources/Netpane/UIVerifyRenderer.swift; sourceTree = "<group>"; };
+		971E34FB2D695B6A8B84480C /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = PrivacyInfo.xcprivacy; path = NetpaneApp/Resources/Privacy/Extension/PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		997C4F3A3DDE59D9A7D4A6D3 /* TransparentProxyManagerController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TransparentProxyManagerController.swift; path = NetpaneApp/Sources/NetpaneCore/TransparentProxyManagerController.swift; sourceTree = "<group>"; };
+		9C993AF99445512E8BE0AFB2 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; name = AppIcon.icns; path = NetpaneApp/Resources/AppIcon.icns; sourceTree = "<group>"; };
+		9DDC17A4D888598F80BA864D /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Theme.swift; path = NetpaneApp/Sources/Netpane/Theme.swift; sourceTree = "<group>"; };
+		9E1EC799603B5EEDB4C3DF15 /* TransparentFlowBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TransparentFlowBridge.swift; path = NetpaneApp/Sources/NetpaneCore/TransparentFlowBridge.swift; sourceTree = "<group>"; };
+		9FE2DB1E56555AA88D0BBC71 /* NetpaneProxyExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NetpaneProxyExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1DA8BB7E4D35657A2B94970 /* Netpane.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Netpane.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A7A260742A4A51CFA3E1D47F /* Info-MAS.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info-MAS.plist"; path = "NetpaneApp/Info-MAS.plist"; sourceTree = "<group>"; };
+		B1EFD60F409E5D5FAA9939B0 /* libNetpaneCore.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libNetpaneCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+		BEFA8B4C649051F6A4F5F37A /* NetworkExtension.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = NetworkExtension.framework; path = System/Library/Frameworks/NetworkExtension.framework; sourceTree = SDKROOT; };
+		C1B46C3B64E45FF48F106007 /* NetpaneEngineClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NetpaneEngineClient.swift; path = NetpaneApp/Sources/NetpaneCore/NetpaneEngineClient.swift; sourceTree = "<group>"; };
+		C2340618867159D292D92EB9 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Models.swift; path = NetpaneApp/Sources/NetpaneCore/Models.swift; sourceTree = "<group>"; };
+		CC9FE3DD1327595D85AB7D76 /* Info-Direct.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info-Direct.plist"; path = "NetpaneApp/Info-Direct.plist"; sourceTree = "<group>"; };
+		D2990AC56E265826A0F822AC /* ProviderIPCProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ProviderIPCProtocol.swift; path = NetpaneApp/Sources/NetpaneCore/ProviderIPCProtocol.swift; sourceTree = "<group>"; };
+		D3A8C5A17ABA5457B19F4762 /* NetpaneBadge.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; name = NetpaneBadge.png; path = NetpaneApp/Resources/NetpaneBadge.png; sourceTree = "<group>"; };
+		D418718010B057B0B4269490 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = Info.plist; path = NetpaneApp/Sources/NetpaneProxyExtension/Info.plist; sourceTree = "<group>"; };
+		DB325E00083B5029B8CC810E /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SettingsView.swift; path = NetpaneApp/Sources/Netpane/SettingsView.swift; sourceTree = "<group>"; };
+		DFB5B27E3715545F97740C8E /* netpane_ffi.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = netpane_ffi.h; path = "../crates/netpane-ffi/include/netpane_ffi.h"; sourceTree = "<group>"; };
+		E27331D9D8EC5F1D853AED8E /* ServiceManagement.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ServiceManagement.framework; path = System/Library/Frameworks/ServiceManagement.framework; sourceTree = SDKROOT; };
+		F0D37731C8A151E4A2DEE549 /* SecretStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SecretStore.swift; path = NetpaneApp/Sources/NetpaneCore/SecretStore.swift; sourceTree = "<group>"; };
+		F32DAF989358570AB265ED93 /* NetpaneProxyExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; name = NetpaneProxyExtension.entitlements; path = NetpaneApp/Entitlements/NetpaneProxyExtension.entitlements; sourceTree = "<group>"; };
+		F6845D5E60195D14A7895811 /* TerminalEnvHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = TerminalEnvHelper.swift; path = NetpaneApp/Sources/NetpaneCore/TerminalEnvHelper.swift; sourceTree = "<group>"; };
+		F7E5B47BEFDD55C5AA24D13C /* SecurityScopedBookmarkStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = SecurityScopedBookmarkStore.swift; path = NetpaneApp/Sources/NetpaneCore/SecurityScopedBookmarkStore.swift; sourceTree = "<group>"; };
+		F853FB8F77235759A7C970E6 /* libnetpane_ffi.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libnetpane_ffi.a; path = ../target/release/libnetpane_ffi.a; sourceTree = "<group>"; };
+		FD139A1DCFE65D26BF9DF93E /* AppKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppKit.framework; path = System/Library/Frameworks/AppKit.framework; sourceTree = SDKROOT; };
+		FD24F3E6F93C510EABAE01C4 /* AddProxySheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AddProxySheetView.swift; path = NetpaneApp/Sources/Netpane/AddProxySheetView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		61762F04CDEA52019C917999 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3D6503772965565D852FB845 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AFE2C8BC450B5DC396C78DFA,
+				C972A2ADCABB5A428B872F95,
+				795CD8078FEA5422B5A22C45,
+				7D7FF2B32FE05FBF8D52B59E,
+				20E2A7E898315C15A4636481,
+				9EBD7ADA47EF54F8A0911341,
+				F91585C0E261507D8837A953,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F0E2B8E6343C5C19B34789AE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A112F0E177855390B2BE8EAD,
+				B2D0D81295CA5732AD6D7B93,
+				FBFCFE5A2147594496D55914,
+				17FD967523BC5535A0A5DFD1,
+				A2B48844EFE058649E374055,
+				5C2C02EEAC9D5802B161052C,
+				B0629709A883528BB6786AE1,
+				421BABB88F6F56B8A2224920,
+				64B93FCE368557318E5C94E4,
+				879917BAF30B5E41AC979B83,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CD1A48CC58685A39BCC2A14C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6A72A78000D052448847702A,
+				AEA7DAB2CECC5ACEACD9325E,
+				2C17748140F8529293B1FFCC,
+				27E269EE29845F6BB7EDC287,
+				84A6B03A50235E929D6B65C3,
+				7BB02C927D815908A4B6D077,
+				B05338DF617852A68EB2A566,
+				0F1A469D552C5C8FA3B6B3BC,
+				E5CBB54D13C0590983F6667E,
+				53D626838CC65A95A9CA03A3,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		84896B0C58EC55D6B89CC4AC = {
+			isa = PBXGroup;
+			children = (
+				67E6636F4F79571083C20B94,
+				D4B7F0A77AD35736A3DBDFB8,
+				18C6B36CA131548A9F5DA838,
+				CF3A36BCE9FC5796A945A95A,
+				841BA04F2FE751B2BA675024,
+				17664F6127EF55FD90D02A97,
+				95662F7B471C5686875EC256,
+			);
+			sourceTree = "<group>";
+		};
+		67E6636F4F79571083C20B94 /* NetpaneCore */ = {
+			isa = PBXGroup;
+			children = (
+				1CD94F8F0FC450508A9D9A3D,
+				56D10973E54755A2A680EBFF,
+				62096138389F56C3BA888220,
+				C2340618867159D292D92EB9,
+				C1B46C3B64E45FF48F106007,
+				6AA8495646145A4F9EB766F8,
+				D2990AC56E265826A0F822AC,
+				148C88EBB7E85C5EA0B583C3,
+				1546AAF086C65A3A95802AA4,
+				F0D37731C8A151E4A2DEE549,
+				F7E5B47BEFDD55C5AA24D13C,
+				F6845D5E60195D14A7895811,
+				9E1EC799603B5EEDB4C3DF15,
+				997C4F3A3DDE59D9A7D4A6D3,
+			);
+			name = NetpaneCore;
+			sourceTree = "<group>";
+		};
+		D4B7F0A77AD35736A3DBDFB8 /* NetpaneProxyExtension */ = {
+			isa = PBXGroup;
+			children = (
+				79CCE44C2F1B55109FFEB48F,
+			);
+			name = NetpaneProxyExtension;
+			sourceTree = "<group>";
+		};
+		18C6B36CA131548A9F5DA838 /* Netpane */ = {
+			isa = PBXGroup;
+			children = (
+				FD24F3E6F93C510EABAE01C4,
+				60D7CAEF50245A1AB56ED6C7,
+				85EC0E6A42D055CBB6C5A16B,
+				2EB8DEF664195A16AAB4DED9,
+				547837F8F0FC5B3197D05E07,
+				0327AB12EEA358A8812AFC62,
+				DB325E00083B5029B8CC810E,
+				86417FBA4F245739BD61BBEA,
+				9DDC17A4D888598F80BA864D,
+				87395EE9B6B051F0AA1C040D,
+				2E9EBFE97094597C9AA8A082,
+			);
+			name = Netpane;
+			sourceTree = "<group>";
+		};
+		CF3A36BCE9FC5796A945A95A /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				9C993AF99445512E8BE0AFB2,
+				4067DFE427BF5E6F9238906E,
+				3C047FBE29F15FE5A1417CF0,
+				D3A8C5A17ABA5457B19F4762,
+				3F05B0E38589503AAFE7E507,
+				971E34FB2D695B6A8B84480C,
+			);
+			name = Resources;
+			sourceTree = "<group>";
+		};
+		841BA04F2FE751B2BA675024 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				CC9FE3DD1327595D85AB7D76,
+				A7A260742A4A51CFA3E1D47F,
+				2B7B0408F8D1590EADCA2F93,
+				F32DAF989358570AB265ED93,
+				5F04A4414D8B5B289D63F24F,
+				D418718010B057B0B4269490,
+				62DAE693A94B5CF1B85A277B,
+				DFB5B27E3715545F97740C8E,
+			);
+			name = Config;
+			sourceTree = "<group>";
+		};
+		17664F6127EF55FD90D02A97 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				F853FB8F77235759A7C970E6,
+				FD139A1DCFE65D26BF9DF93E,
+				31536F0833E35B8D9F4D26B4,
+				5A1CC6DD3A115FC086750482,
+				BEFA8B4C649051F6A4F5F37A,
+				15BCDDBBF66558CB8B86E1AF,
+				E27331D9D8EC5F1D853AED8E,
+				0AFCE6D3ABB55F108E289E96,
+				816EF5B032D4579C84D1A94E,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		95662F7B471C5686875EC256 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B1EFD60F409E5D5FAA9939B0,
+				9FE2DB1E56555AA88D0BBC71,
+				7A6F6C636CC7589DBA5E8ED1,
+				A1DA8BB7E4D35657A2B94970,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		70789E8BDCEC5514BF98ECCB /* NetpaneCore */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BCBE0508C2DB5572ABE0876C;
+			buildPhases = (
+				A1375839234953898FC24685 /* Sources */,
+				61762F04CDEA52019C917999 /* Frameworks */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = NetpaneCore;
+			productName = NetpaneCore;
+			productReference = B1EFD60F409E5D5FAA9939B0;
+			productType = "com.apple.product-type.library.static";
+		};
+		61F5EDE48D6755E89A2C322B /* NetpaneProxyExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7A7126B0B9C056119C3A7249;
+			buildPhases = (
+				E37DF73727C354339858C533 /* Sources */,
+				3D6503772965565D852FB845 /* Frameworks */,
+				DEEEA7E7B4255F6B9FB9CA09 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = (
+				36B1BE7BF44050B6BF2B9A51,
+			);
+			name = NetpaneProxyExtension;
+			productName = NetpaneProxyExtension;
+			productReference = 9FE2DB1E56555AA88D0BBC71;
+			productType = "com.apple.product-type.app-extension";
+		};
+		9159B31F8D9E5A4284CC2510 /* NetpaneMAS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9C958428C45F58BCA6F660B2;
+			buildPhases = (
+				D84BC752F8BD5998B9E70312 /* Sources */,
+				F0E2B8E6343C5C19B34789AE /* Frameworks */,
+				4968CC0D055E53DB9A1E48AF /* Resources */,
+				6AFBBE8E7C6B597189598D30 /* Embed Foundation Extensions */,
+			);
+			buildRules = ();
+			dependencies = (
+				2F6463AD33D3512883A90792,
+				6EEB691311EB5729BBCD62A3,
+			);
+			name = NetpaneMAS;
+			productName = Netpane;
+			productReference = 7A6F6C636CC7589DBA5E8ED1;
+			productType = "com.apple.product-type.application";
+		};
+		EFCEB53829455FFAB48102C8 /* NetpaneDirect */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 074C1BC9C0255FE197097DA1;
+			buildPhases = (
+				EF567C0C7BAB5DE490306092 /* Sources */,
+				CD1A48CC58685A39BCC2A14C /* Frameworks */,
+				0C00AB3476B856E1ACCE5B2B /* Resources */,
+			);
+			buildRules = ();
+			dependencies = (
+				0203123F8EC95C59AB7BF40D,
+			);
+			name = NetpaneDirect;
+			productName = Netpane;
+			productReference = A1DA8BB7E4D35657A2B94970;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AC2FC2107AC15AEC81436721 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					61F5EDE48D6755E89A2C322B = { DevelopmentTeam = ""; SystemCapabilities = { com.apple.ApplicationGroups.Mac = { enabled = 1; }; com.apple.NetworkExtensions = { enabled = 1; }; com.apple.Sandbox = { enabled = 1; }; }; };
+					9159B31F8D9E5A4284CC2510 = { DevelopmentTeam = ""; SystemCapabilities = { com.apple.ApplicationGroups.Mac = { enabled = 1; }; com.apple.NetworkExtensions = { enabled = 1; }; com.apple.Sandbox = { enabled = 1; }; }; };
+					EFCEB53829455FFAB48102C8 = { DevelopmentTeam = ""; };
+				};
+			};
+			buildConfigurationList = E0ED2BC166065A759E1022D1;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = 84896B0C58EC55D6B89CC4AC;
+			productRefGroup = 95662F7B471C5686875EC256;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				70789E8BDCEC5514BF98ECCB /* NetpaneCore */,
+				61F5EDE48D6755E89A2C322B /* NetpaneProxyExtension */,
+				9159B31F8D9E5A4284CC2510 /* NetpaneMAS */,
+				EFCEB53829455FFAB48102C8 /* NetpaneDirect */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		DEEEA7E7B4255F6B9FB9CA09 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8E8AB7CA7652571E89C57597,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4968CC0D055E53DB9A1E48AF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5D0D893951F95053B588C669,
+				AFD5B2FC7E9355619FDAB93E,
+				D57AE07E927951929D359E26,
+				93A13F4A7B3557C1A1D23435,
+				351A3A28984059188065F4CC,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0C00AB3476B856E1ACCE5B2B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				185FF0113797521487DC4FE7,
+				51246797CEB85374A66C3ED0,
+				FD804426713B5CADAD9D133C,
+				96057C90DBE35EBDA0AA30E7,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A1375839234953898FC24685 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A3905BC26CF35DF08DBA3C38,
+				8E0C020C69FF574CB5A0C63D,
+				6928904187C25C75A889AB9B,
+				10B07761F74156B6B4A3E57D,
+				0BC24A893DAF52018E56B05F,
+				38AA4712455459DE8FC754BD,
+				AB1838250F74568D83D93811,
+				DC12649AA1155C819AB26B61,
+				0D405321DCE658E5B8B1E8CD,
+				CE14184AA4E5523E8A75F383,
+				AFFABC7062E25B6CAFD0135E,
+				506F1A2720B35A17ACC191DD,
+				2EB6EEEBE47252EFA30AAF72,
+				0644AD1D1CD350A18B6D5636,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E37DF73727C354339858C533 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AB4B9659B43A54D39D2A0D40,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D84BC752F8BD5998B9E70312 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				14AF5ED67C3D5442926BB5C4,
+				1AC014D856535560A078B6B6,
+				BA9FBC1D03E05F80BF67B253,
+				6F9496BD73F253BCB6134C99,
+				51DE16A00BDC57A2B5340A95,
+				0026046F3FD95D469990916C,
+				B5CC64F401BF52D1B571C021,
+				AD8B5A976C1D56D69B784FCA,
+				45F6E6D2DD1C519681538071,
+				588E157A99F55FE79A3A6261,
+				F49A15B4E12A5230B6D58E99,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		EF567C0C7BAB5DE490306092 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BF0A7F25136D5F2AB6DC6934,
+				4BDA452823685BF2850DAFA4,
+				1BB86F059C9154419DE72B01,
+				6B2DDAD5A99B5F91A056105E,
+				CC77415E50225F70915298DB,
+				E6B5960FE882574FAD8DEA88,
+				DE10BB50B4E858C3A1124213,
+				7EA145948FBB5C418772C0CD,
+				0FD8D8CF1A225D2DA50C23F5,
+				206D1F2E27B35C2D86A7B9FC,
+				FAC055C5595E5FE5A59AF79C,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		36B1BE7BF44050B6BF2B9A51 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 70789E8BDCEC5514BF98ECCB /* NetpaneCore */;
+			targetProxy = 30A17396CA13508FB0BD6B81 /* PBXContainerItemProxy */;
+		};
+		2F6463AD33D3512883A90792 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 70789E8BDCEC5514BF98ECCB /* NetpaneCore */;
+			targetProxy = E5EBA0887D325CAFB81864DF /* PBXContainerItemProxy */;
+		};
+		6EEB691311EB5729BBCD62A3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 61F5EDE48D6755E89A2C322B /* NetpaneProxyExtension */;
+			targetProxy = ED29F5F8F11A5B73B8B16D43 /* PBXContainerItemProxy */;
+		};
+		0203123F8EC95C59AB7BF40D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 70789E8BDCEC5514BF98ECCB /* NetpaneCore */;
+			targetProxy = 9C470D2FB3615482A721BED6 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		3790F1CEF6B357DB8845C18B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CURRENT_PROJECT_VERSION = 101;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_TESTABILITY = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0.1;
+				ONLY_ACTIVE_ARCH = YES;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbsm",
+				);
+				SDKROOT = macosx;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4E7F2E02204F508282561AB6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CURRENT_PROJECT_VERSION = 101;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 1.0.1;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lbsm",
+				);
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		692EFC40995D5682BF0BFC2F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+			};
+			name = Debug;
+		};
+		76B449DE0B4E5F0F8237ADC5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+			};
+			name = Release;
+		};
+		9BF63EDEA2055F4FA1F7DCAF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = NetpaneApp/Entitlements/NetpaneProxyExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_APP_SANDBOX = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				INFOPLIST_FILE = NetpaneApp/Sources/NetpaneProxyExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/release",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.hino.netpane.proxy-extension";
+				PRODUCT_NAME = NetpaneProxyExtension;
+				SKIP_INSTALL = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+				WRAPPER_EXTENSION = appex;
+			};
+			name = Debug;
+		};
+		368E8CFD052C5FA48D6E60C0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = NetpaneApp/Entitlements/NetpaneProxyExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_APP_SANDBOX = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				INFOPLIST_FILE = NetpaneApp/Sources/NetpaneProxyExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/release",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.hino.netpane.proxy-extension";
+				PRODUCT_NAME = NetpaneProxyExtension;
+				SKIP_INSTALL = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+				WRAPPER_EXTENSION = appex;
+			};
+			name = Release;
+		};
+		60771545E6ED535A8E130B25 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NetpaneApp/Entitlements/NetpaneMAS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				INFOPLIST_FILE = "NetpaneApp/Info-MAS.plist";
+				INSTALL_PATH = "$(LOCAL_APPS_DIR)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/release",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.hino.netpane;
+				PRODUCT_NAME = Netpane;
+				SKIP_INSTALL = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = NETPANE_MAS;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+			};
+			name = Debug;
+		};
+		B59673A786815F4F9B9F7D22 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NetpaneApp/Entitlements/NetpaneMAS.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				INFOPLIST_FILE = "NetpaneApp/Info-MAS.plist";
+				INSTALL_PATH = "$(LOCAL_APPS_DIR)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/release",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.hino.netpane;
+				PRODUCT_NAME = Netpane;
+				SKIP_INSTALL = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = NETPANE_MAS;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+			};
+			name = Release;
+		};
+		BFED01CF7B285CE7A2C1BB93 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NetpaneApp/Entitlements/NetpaneDirect.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				INFOPLIST_FILE = "NetpaneApp/Info-Direct.plist";
+				INSTALL_PATH = "$(LOCAL_APPS_DIR)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/release",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.hino.netpane.direct;
+				PRODUCT_NAME = Netpane;
+				SKIP_INSTALL = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = NETPANE_DIRECT;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+			};
+			name = Debug;
+		};
+		561D260F562752AEB9F4EFBB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NetpaneApp/Entitlements/NetpaneDirect.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../crates/netpane-ffi/include",
+				);
+				INFOPLIST_FILE = "NetpaneApp/Info-Direct.plist";
+				INSTALL_PATH = "$(LOCAL_APPS_DIR)";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../target/release",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.hino.netpane.direct;
+				PRODUCT_NAME = Netpane;
+				SKIP_INSTALL = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = NETPANE_DIRECT;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/NetpaneApp/Sources/CNetpaneFFI",
+				);
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		E0ED2BC166065A759E1022D1 /* Build configuration list for Project */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3790F1CEF6B357DB8845C18B /* Debug */,
+				4E7F2E02204F508282561AB6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BCBE0508C2DB5572ABE0876C /* Build configuration list for NetpaneCore */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				692EFC40995D5682BF0BFC2F /* Debug */,
+				76B449DE0B4E5F0F8237ADC5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7A7126B0B9C056119C3A7249 /* Build configuration list for NetpaneProxyExtension */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9BF63EDEA2055F4FA1F7DCAF /* Debug */,
+				368E8CFD052C5FA48D6E60C0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		9C958428C45F58BCA6F660B2 /* Build configuration list for NetpaneMAS */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				60771545E6ED535A8E130B25 /* Debug */,
+				B59673A786815F4F9B9F7D22 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		074C1BC9C0255FE197097DA1 /* Build configuration list for NetpaneDirect */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BFED01CF7B285CE7A2C1BB93 /* Debug */,
+				561D260F562752AEB9F4EFBB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AC2FC2107AC15AEC81436721 /* Project object */;
+}

@@ -46,13 +46,27 @@ Select any flow and press `⌘M` to create a Map Response rule with wildcard hos
 
 ### Optional per-app traffic radar
 
-App Radar uses `libproc` to attribute captured flows and live upload/download speeds to running Mac apps. Click any app in the popover or Split Studio sidebar to filter traffic down to that process. App Radar is opt-in; when you turn it off, Netpane stops all `libproc` syscalls and timers, adding zero background CPU overhead.
+App Radar uses `libproc` to attribute captured flows and live upload/download speeds to running Mac apps. Click any app in the popover or Split Studio sidebar to filter traffic down to that process. App Radar is opt-in. Turning it off stops all `libproc` syscalls and timers, so it adds no background CPU overhead.
 
 ### Settings and Root CA trust
 
 Press `⌘,` to open Settings for the local listener port, watchdog status, menu bar display toggles, Launch at Login, Root CA trust status and fingerprint, HTTPS interception toggles, and App Radar.
 
 ![Netpane Settings window](docs/screenshots/macos-native/04_settings_window.png)
+
+## Editions and packaging
+
+Netpane builds in two macOS editions from `macos/Netpane.xcodeproj`.
+
+`NetpaneMAS` (`dev.hino.netpane`) is the Mac App Store sandboxed edition. It runs under App Sandbox with an embedded `NETransparentProxyProvider` app proxy extension (`dev.hino.netpane.proxy-extension`). HTTPS decryption defaults to off. To opt in, open Settings > TLS & Root CA, export `Netpane-Local-Root-CA.cer` with the guided 2-step flow, set it to Always Trust in Keychain Access, and verify trust with `SecTrustEvaluateWithError`. Map Local rules store App-Scoped Security-Scoped Bookmarks and stage files into the shared App Group container (`<TEAM_ID>.dev.hino.netpane`). Build and validate the archive with:
+
+```bash
+./macos/NetpaneApp/scripts/archive_mas.sh --verify-only
+```
+
+![Guided 2-step Root CA trust sheet in NetpaneMAS](docs/screenshots/macos-native/05_mas_ca_trust_sheet.png)
+
+`NetpaneDirect` (`dev.hino.netpane.direct`) is the direct distribution edition for Developer ID DMG releases outside the Mac App Store. Package it with `./macos/NetpaneApp/scripts/sign_direct_dmg.sh` (pass `--dry-run` for an unsigned DMG). Pass `NETPANE_TEAM_ID=<TEAM_ID>` when running signed builds or archives.
 
 ## Keyboard shortcuts
 

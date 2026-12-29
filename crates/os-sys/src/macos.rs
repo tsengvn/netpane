@@ -11,7 +11,26 @@ use crate::{
     build_macos_verify_cert_args, default_macos_login_keychain,
 };
 
+pub const ENV_NETPANE_SANDBOXED: &str = "NETPANE_SANDBOXED";
+pub const ENV_APP_SANDBOX_CONTAINER_ID: &str = "APP_SANDBOX_CONTAINER_ID";
+
+/// Returns `true` when running inside macOS App Sandbox or with `NETPANE_SANDBOXED=1`.
+#[must_use]
+pub fn is_sandboxed() -> bool {
+    let has_container =
+        std::env::var_os(ENV_APP_SANDBOX_CONTAINER_ID).is_some_and(|v| !v.is_empty());
+    let forced = std::env::var(ENV_NETPANE_SANDBOXED)
+        .ok()
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    has_container || forced
+}
+
 fn run_networksetup(args: &[&str]) -> Result<String, OsSysError> {
+    if is_sandboxed() {
+        return Err(OsSysError::Unsupported(
+            "networksetup is unavailable inside App Sandbox",
+        ));
+    }
     let output = Command::new("networksetup").args(args).output()?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -37,6 +56,9 @@ pub fn list_active_network_services() -> Result<Vec<String>, OsSysError> {
 /// Fast read-only macOS proxy state query via a single `scutil --proxy` subprocess (~5-15ms),
 /// falling back to per-service `networksetup` enumeration only if `scutil` fails.
 pub fn read_macos_proxy_status_fast() -> Result<OsProxyState, OsSysError> {
+    if is_sandboxed() {
+        return Ok(OsProxyState::default());
+    }
     if let Ok(output) = Command::new("scutil").arg("--proxy").output()
         && output.status.success()
     {
@@ -309,6 +331,13 @@ impl OsProxyController for MacOsProxyController {
 
 /// Check whether `pem_path` is trusted in macOS Keychain via `security verify-cert -c <pem_path>`.
 pub fn is_ca_trusted(pem_path: &Path) -> Result<(bool, String), OsSysError> {
+    if is_sandboxed() {
+        return Ok((
+            false,
+            "Keychain verification via security CLI is disabled inside App Sandbox; use SecTrustEvaluateWithError."
+                .to_string(),
+        ));
+    }
     let args = build_macos_verify_cert_args(pem_path);
     let output = Command::new("security").args(&args).output()?;
     if output.status.success() {
@@ -332,6 +361,11 @@ pub fn is_ca_trusted(pem_path: &Path) -> Result<(bool, String), OsSysError> {
 
 /// Install a Root CA certificate into the user's macOS login keychain via `security add-trusted-cert`.
 pub fn install_user_ca(_der_path: &Path, pem_path: &Path) -> Result<String, OsSysError> {
+    if is_sandboxed() {
+        return Err(OsSysError::Unsupported(
+            "installing Root CA via security CLI is disabled inside App Sandbox",
+        ));
+    }
     let home = std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)

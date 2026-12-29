@@ -3,12 +3,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
 use proxy_domain::{
-    BUILTIN_SSL_BYPASS_HOSTS, BlockMode, BreakpointMatchResult, RuleAction, RuleEntry, RuleSource,
-    RulesSnapshot, ScriptRuleMatch, SslDecision, ThrottleProfile, TrafficDecision,
-    evaluate_presorted_breakpoint_rules, evaluate_presorted_script_rules,
-    evaluate_presorted_throttle_rules, evaluate_presorted_traffic_rules_with_options,
-    evaluate_ssl_connect_with_map_flag, normalize_throttle_profile, rule_matches_connect_host,
-    validate_rule_action,
+    BUILTIN_SSL_BYPASS_HOSTS, BlockMode, BreakpointMatchResult, RuleAction, RuleEntry,
+    RulesSnapshot, SslDecision, ThrottleProfile, TrafficDecision,
+    evaluate_presorted_breakpoint_rules, evaluate_presorted_throttle_rules,
+    evaluate_presorted_traffic_rules_with_options, evaluate_ssl_connect_with_map_flag,
+    normalize_throttle_profile, rule_matches_connect_host, validate_rule_action,
 };
 
 pub const MAX_RULES: usize = 4_096;
@@ -41,8 +40,6 @@ pub struct CompiledRuleTable {
     pub rules: Vec<RuleEntry>,
     pub has_breakpoint_rules: bool,
     pub has_throttle_rules: bool,
-    pub has_script_rules: bool,
-    pub active_mcp_mock_count: usize,
     pub active_map_rule_count: usize,
     enabled_rules: Vec<RuleEntry>,
 }
@@ -78,20 +75,6 @@ impl CompiledRuleTable {
         let has_throttle_rules = enabled_rules
             .iter()
             .any(|r| matches!(r.action, RuleAction::Throttle { .. }));
-        let has_script_rules = enabled_rules.iter().any(|r| {
-            matches!(
-                r.action,
-                RuleAction::Script {
-                    intercept_request,
-                    intercept_response,
-                    ..
-                } if intercept_request || intercept_response
-            )
-        });
-        let active_mcp_mock_count = enabled_rules
-            .iter()
-            .filter(|r| r.source == RuleSource::Mcp)
-            .count();
         let active_map_rule_count = enabled_rules
             .iter()
             .filter(|r| {
@@ -110,8 +93,6 @@ impl CompiledRuleTable {
             rules,
             has_breakpoint_rules,
             has_throttle_rules,
-            has_script_rules,
-            active_mcp_mock_count,
             active_map_rule_count,
             enabled_rules,
         }
@@ -205,15 +186,6 @@ impl CompiledRuleTable {
         evaluate_presorted_throttle_rules(&self.enabled_rules, method, url)
     }
 
-    /// Evaluate all matching enabled `RuleAction::Script` rules in descending priority order.
-    #[must_use]
-    pub fn evaluate_script_rules(&self, method: &str, url: &str) -> Vec<ScriptRuleMatch> {
-        if !self.has_script_rules {
-            return Vec::new();
-        }
-        evaluate_presorted_script_rules(&self.enabled_rules, method, url)
-    }
-
     /// Evaluate the highest-priority enabled host-wide `RuleAction::Throttle` matching a blind
     /// `CONNECT` tunnel (`authority_host` or optional `sni_host`).
     #[must_use]
@@ -258,10 +230,9 @@ impl CompiledRuleTable {
                 RuleAction::MapResponse { .. }
                 | RuleAction::MapLocal { .. }
                 | RuleAction::MapRemote { .. } => self.map_rules_enabled,
-                RuleAction::Block { .. }
-                | RuleAction::Allow
-                | RuleAction::Breakpoint { .. }
-                | RuleAction::Script { .. } => true,
+                RuleAction::Block { .. } | RuleAction::Allow | RuleAction::Breakpoint { .. } => {
+                    true
+                }
                 RuleAction::Throttle { profile } => profile.enabled,
                 RuleAction::SslInclude | RuleAction::SslExclude | RuleAction::DnsSpoof { .. } => {
                     false
@@ -397,12 +368,6 @@ impl RuleTableStore {
         }
     }
 
-    /// Lock-free O(1) count of active MCP mock rules without cloning the full rule table.
-    #[must_use]
-    pub fn active_mcp_mock_count(&self) -> usize {
-        self.current.load().active_mcp_mock_count
-    }
-
     #[must_use]
     pub fn active_map_rule_count(&self) -> usize {
         self.current.load().active_map_rule_count
@@ -473,12 +438,6 @@ impl RuleTableStore {
         url: &str,
     ) -> Option<(String, ThrottleProfile)> {
         self.current.load().evaluate_throttle_rule(method, url)
-    }
-
-    /// Lock-free per-request script rule lookup (descending priority order).
-    #[must_use]
-    pub fn evaluate_script_rules(&self, method: &str, url: &str) -> Vec<ScriptRuleMatch> {
-        self.current.load().evaluate_script_rules(method, url)
     }
 
     /// Lock-free connect-time throttle rule lookup for blind tunnels.

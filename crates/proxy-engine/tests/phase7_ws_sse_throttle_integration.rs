@@ -20,7 +20,6 @@ use proxy_engine::{ProxyServer, ProxyServerConfig};
 use rcgen::{CertificateParams, KeyPair, SanType};
 use rustls::RootCertStore;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -494,7 +493,7 @@ fn verify_ws_frames_sequence(resp: &StreamFramesResponse) {
 }
 
 #[tokio::test]
-async fn ws_and_wss_bidirectional_frame_capture_and_mcp_listing()
+async fn ws_and_wss_bidirectional_frame_capture()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let dir = TempDirGuard::new("ws-wss")?;
 
@@ -642,47 +641,13 @@ async fn ws_and_wss_bidirectional_frame_capture_and_mcp_listing()
     })?;
     assert_eq!(q_res.total_matched, 2);
 
-    // Verify MCP tools/list exposes all 20 tools including list_stream_frames & set_network_throttle
-    let list_res = server
-        .handle_mcp_jsonrpc(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list",
-            "params": {}
-        }))
-        .await
-        .ok_or("missing tools/list response")?;
-    let tools = list_res["result"]["tools"]
-        .as_array()
-        .ok_or("tools array missing")?;
-    assert_eq!(tools.len(), 20);
-    assert!(tools.iter().any(|t| t["name"] == "list_stream_frames"));
-    assert!(tools.iter().any(|t| t["name"] == "set_network_throttle"));
-
-    // Verify MCP list_stream_frames returns exact StreamFramesResponse
+    // Verify direct flow store returns exact StreamFramesResponse
     let ws_flow_id = flows[1].id;
-    let mcp_frames_res = server
-        .handle_mcp_jsonrpc(json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {
-                "name": "list_stream_frames",
-                "arguments": {
-                    "flow_id": ws_flow_id,
-                    "since_seq": 0,
-                    "limit": 100
-                }
-            }
-        }))
-        .await
-        .ok_or("missing list_stream_frames response")?;
-    assert_eq!(mcp_frames_res["result"]["isError"], Value::Bool(false));
-    let text = mcp_frames_res["result"]["content"][0]["text"]
-        .as_str()
-        .ok_or("missing text content")?;
-    let mcp_parsed: StreamFramesResponse = serde_json::from_str(text)?;
-    verify_ws_frames_sequence(&mcp_parsed);
+    let direct_parsed = server
+        .store()
+        .get_stream_frames(ws_flow_id, 0, 100)
+        .ok_or("missing stream frames")?;
+    verify_ws_frames_sequence(&direct_parsed);
 
     ws_task.abort();
     wss_task.abort();
@@ -1017,27 +982,9 @@ async fn token_bucket_500kbps_shaping_offline_preset_and_per_rule_throttle()
         "expected 500 kbps download of 125,000 bytes in 1.84..=2.16s (±8%), got {elapsed:.3}s"
     );
 
-    // 3. Switch to Offline preset via MCP set_network_throttle
-    let mcp_offline = server
-        .handle_mcp_jsonrpc(json!({
-            "jsonrpc": "2.0",
-            "id": 10,
-            "method": "tools/call",
-            "params": {
-                "name": "set_network_throttle",
-                "arguments": {
-                    "enabled": true,
-                    "preset": "offline"
-                }
-            }
-        }))
-        .await
-        .ok_or("missing set_network_throttle response")?;
-    assert_eq!(mcp_offline["result"]["isError"], Value::Bool(false));
-    let offline_text = mcp_offline["result"]["content"][0]["text"]
-        .as_str()
-        .ok_or("missing offline text")?;
-    let offline_prof: ThrottleProfile = serde_json::from_str(offline_text)?;
+    // 3. Switch to Offline preset via set_throttle_profile
+    let offline_prof =
+        server.set_throttle_profile(proxy_domain::preset_profile(NetworkPresetId::Offline))?;
     assert!(offline_prof.enabled);
     assert_eq!(offline_prof.preset, NetworkPresetId::Offline);
     assert_eq!(offline_prof.packet_loss_pct, 100);
@@ -1171,27 +1118,12 @@ async fn audit_p0_2_hot_disable_1kbps_mid_transfer_and_none_preset_normalization
 
     let disc = server.discovery().clone();
 
-    // 1. Verify MCP set_network_throttle with preset="none" & enabled=true coerces enabled=false
-    let mcp_none = server
-        .handle_mcp_jsonrpc(json!({
-            "jsonrpc": "2.0",
-            "id": 99,
-            "method": "tools/call",
-            "params": {
-                "name": "set_network_throttle",
-                "arguments": {
-                    "enabled": true,
-                    "preset": "none"
-                }
-            }
-        }))
-        .await
-        .ok_or("missing set_network_throttle response")?;
-    assert_eq!(mcp_none["result"]["isError"], Value::Bool(false));
-    let none_text = mcp_none["result"]["content"][0]["text"]
-        .as_str()
-        .ok_or("missing text")?;
-    let none_prof: ThrottleProfile = serde_json::from_str(none_text)?;
+    // 1. Verify set_throttle_profile with preset=None & enabled=true coerces enabled=false
+    let none_prof = server.set_throttle_profile(ThrottleProfile {
+        enabled: true,
+        preset: NetworkPresetId::None,
+        ..ThrottleProfile::default()
+    })?;
     assert!(!none_prof.enabled);
     assert_eq!(none_prof.preset, NetworkPresetId::None);
 

@@ -334,10 +334,11 @@ fn finish_response(ctx: ResponseFinishCtx, error: Option<String>) {
         failed,
     ) {
         if let Some(ref tracker) = ctx.app_radar
-            && let Some(pid) = summary.client_pid
+            && (summary.client_pid.is_some() || summary.client_app_id.is_some())
         {
-            tracker.record_flow_bytes(
-                pid,
+            tracker.record_flow_bytes_with_app(
+                summary.client_pid.unwrap_or(0),
+                summary.client_app_id.as_deref(),
                 summary.req_body_bytes.max(1),
                 summary.res_body_bytes.max(1),
             );

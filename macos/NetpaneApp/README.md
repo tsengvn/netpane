@@ -1,6 +1,6 @@
 # Netpane for macOS
 
-Netpane for macOS is a native menu bar app and traffic studio for macOS 15 and later. It runs from your menu bar, switches upstream proxies, inspects HTTP/HTTPS and WebSocket/SSE traffic, and mocks API responses without leaving the desktop.
+Netpane for macOS is a native menu bar app and traffic studio for macOS 15 and later. It runs from your menu bar, switches upstream proxies, inspects HTTP/HTTPS and WebSocket/SSE traffic, and mocks API responses.
 
 ![Netpane Split Studio](../../docs/screenshots/macos-native/02_split_studio.png)
 
@@ -47,6 +47,15 @@ A background watchdog restores your macOS system proxy settings automatically if
 | `⌥⌘1` through `⌥⌘9` | Switch to proxy profile 1 through 9 |
 | `⌘N` | New proxy profile |
 | `⇧⌘V` | Paste a proxy URI |
+
+## Editions and submission
+
+`macos/Netpane.xcodeproj` defines two macOS targets.
+
+- `NetpaneMAS` (`dev.hino.netpane`) runs inside App Sandbox with an embedded `NETransparentProxyProvider` app proxy extension (`dev.hino.netpane.proxy-extension`), opt-in 2-step Keychain Root CA trust, and App-Scoped Security-Scoped Bookmarks. Validate the archive with `./macos/NetpaneApp/scripts/archive_mas.sh --verify-only`.
+- `NetpaneDirect` (`dev.hino.netpane.direct`) packages a Developer ID DMG outside the Mac App Store with `./macos/NetpaneApp/scripts/sign_direct_dmg.sh`.
+
+Pass `NETPANE_TEAM_ID=<TEAM_ID>` when running signed builds or archives.
 
 ## Build and launch locally
 

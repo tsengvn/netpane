@@ -312,4 +312,46 @@ public final class NetpaneEngineClient: @unchecked Sendable {
         lock.unlock()
         return json
     }
+
+    public func generateEphemeralVerifyCert(host: String = "verify.netpane.local") -> EphemeralVerifyCertDTO? {
+        lock.lock()
+        guard let h = handle else { lock.unlock(); return nil }
+        let json = host.withCString { ptr in
+            takeString(netpane_ffi_generate_ephemeral_verify_cert_der(h, ptr))
+        }
+        lock.unlock()
+        guard let data = json?.data(using: .utf8) else { return nil }
+        return try? decoder.decode(EphemeralVerifyCertDTO.self, from: data)
+    }
+
+    public func terminalEnvBundle() -> TerminalEnvBundleDTO? {
+        lock.lock()
+        guard let h = handle else { lock.unlock(); return nil }
+        let json = takeString(netpane_ffi_terminal_env_bundle(h))
+        lock.unlock()
+        guard let data = json?.data(using: .utf8) else { return nil }
+        return try? decoder.decode(TerminalEnvBundleDTO.self, from: data)
+    }
+
+    /// Hands ownership of `fd` to the pure-Rust engine on return == 0; caller must close `fd` otherwise.
+    public func handleTransparentFlowFD(
+        fd: Int32,
+        targetHost: String,
+        targetPort: UInt16,
+        sourceAppID: String?,
+        sourcePID: UInt32
+    ) -> Int32 {
+        lock.lock()
+        guard let h = handle else { lock.unlock(); return -1 }
+        let rc = targetHost.withCString { hostPtr -> Int32 in
+            if let sourceAppID, !sourceAppID.isEmpty {
+                return sourceAppID.withCString { appPtr in
+                    netpane_ffi_handle_transparent_flow_fd(h, fd, hostPtr, targetPort, appPtr, sourcePID)
+                }
+            }
+            return netpane_ffi_handle_transparent_flow_fd(h, fd, hostPtr, targetPort, nil, sourcePID)
+        }
+        lock.unlock()
+        return rc
+    }
 }

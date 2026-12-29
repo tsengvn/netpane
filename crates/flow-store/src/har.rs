@@ -1086,6 +1086,7 @@ pub fn import_har_document(store: &FlowStore, doc: HarDocument) -> Result<usize,
         guard.stream_kinds.push_back(item.stream_kind);
         guard.stream_frame_counts.push_back(frame_count);
         guard.client_pids.push_back(None);
+        guard.client_app_ids.push_back(None);
         guard.req_spans.push_back(item.req_record);
         guard.res_spans.push_back(item.res_record);
         guard.details.push_back(item.detail);
@@ -1331,7 +1332,7 @@ mod tests {
         // Session archive round-trip
         let rules = vec![RuleEntry {
             id: "r1".to_string(),
-            name: "Script".to_string(),
+            name: "Mock Response".to_string(),
             enabled: true,
             source: RuleSource::User,
             priority: 100,
@@ -1340,10 +1341,10 @@ mod tests {
                 path_glob: None,
                 method: None,
             },
-            action: RuleAction::Script {
-                code: "function onRequest(ctx, req) {}".to_string(),
-                intercept_request: true,
-                intercept_response: false,
+            action: RuleAction::MapResponse {
+                status_code: 200,
+                headers: vec![("content-type".to_string(), "application/json".to_string())],
+                body: b"{\"ok\":true}".to_vec(),
             },
         }];
         let pins = vec!["api.example.com".to_string()];

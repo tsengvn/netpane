@@ -22,6 +22,9 @@ let package = Package(
             linkerSettings: [
                 .unsafeFlags(["-L../../target/release"]),
                 .linkedLibrary("netpane_ffi"),
+                .linkedLibrary("bsm"),
+                .linkedFramework("Network"),
+                .linkedFramework("NetworkExtension"),
                 .linkedFramework("Security"),
                 .linkedFramework("SystemConfiguration"),
                 .linkedFramework("CoreFoundation"),

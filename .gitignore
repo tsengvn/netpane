@@ -2,11 +2,6 @@
 /target/
 **/*.rs.bk
 
-# Node / Tauri Frontend
-node_modules/
-apps/desktop/dist/
-apps/desktop/src-tauri/gen/
-
 # macOS SwiftPM & Packaged App Bundle
 .build/
 /dist/
@@ -40,6 +35,8 @@ netpane-root-ca.*
 /docs/screenshots/*
 !/docs/screenshots/macos-native/
 !/docs/screenshots/macos-native/**
+.local-notes/
+docs/app-store/
 /specs/
 /AGENTS.md
 /GEMINI.md

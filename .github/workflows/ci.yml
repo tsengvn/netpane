@@ -59,3 +59,15 @@ jobs:
 
       - name: Package Netpane.app bundle
         run: ./macos/NetpaneApp/scripts/build_app.sh
+
+      - name: Verify Netpane.xcodeproj determinism
+        run: python3 macos/NetpaneApp/scripts/generate_xcodeproj.py --check
+
+      - name: Archive & validate MAS Sandboxed Edition (verify-only)
+        run: ./macos/NetpaneApp/scripts/archive_mas.sh --verify-only
+
+      - name: Verify MAS archive structure via Swift tests
+        working-directory: macos/NetpaneApp
+        env:
+          NETPANE_MAS_ARCHIVE_PATH: ${{ github.workspace }}/dist/NetpaneMAS.xcarchive
+        run: swift test

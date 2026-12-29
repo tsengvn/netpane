@@ -1,6 +1,143 @@
 use std::borrow::Borrow;
 
-use crate::{ComposeCookiePair, ComposeKeyValue, RuleAction, RuleEntry, matches_request};
+use crate::{RuleAction, RuleEntry, matches_request};
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ComposeKeyValue {
+    pub key: String,
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ComposeCookiePair {
+    pub name: String,
+    pub value: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SetCookieEntry {
+    pub name: String,
+    pub value: String,
+    pub raw: String,
+}
+
+/// Parse one or more raw HTTP `Cookie` header values into ordered `ComposeCookiePair` items.
+#[must_use]
+pub fn parse_cookie_header(raw_cookie_headers: &[String]) -> Vec<ComposeCookiePair> {
+    let mut out = Vec::new();
+    for raw in raw_cookie_headers {
+        for token in raw.split(';') {
+            let trimmed = token.trim_ascii();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (name, value) = match trimmed.split_once('=') {
+                Some((n, v)) => (n.trim_ascii(), v.trim_ascii()),
+                None => (trimmed, ""),
+            };
+            if name.is_empty() {
+                continue;
+            }
+            out.push(ComposeCookiePair {
+                name: name.to_string(),
+                value: value.to_string(),
+                enabled: true,
+            });
+        }
+    }
+    out
+}
+
+/// Parse all `Set-Cookie` headers from a response header list into structured `SetCookieEntry` items.
+#[must_use]
+pub fn parse_set_cookie_headers(response_headers: &[(String, String)]) -> Vec<SetCookieEntry> {
+    let mut out = Vec::new();
+    for (header_name, full_val) in response_headers {
+        if !header_name.eq_ignore_ascii_case("set-cookie") {
+            continue;
+        }
+        let first_segment = full_val.split(';').next().unwrap_or("").trim_ascii();
+        if first_segment.is_empty() {
+            continue;
+        }
+        let (name, value) = match first_segment.split_once('=') {
+            Some((n, v)) => (n.trim_ascii(), v.trim_ascii()),
+            None => (first_segment, ""),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        out.push(SetCookieEntry {
+            name: name.to_string(),
+            value: value.to_string(),
+            raw: full_val.clone(),
+        });
+    }
+    out
+}
+
+fn is_auto_managed_compose_header(name: &str) -> bool {
+    name.starts_with(':')
+        || name.eq_ignore_ascii_case("host")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("keep-alive")
+        || name.eq_ignore_ascii_case("proxy-connection")
+        || name.eq_ignore_ascii_case("upgrade")
+}
+
+/// Build the effective outbound header list for a modified request, filtering disabled,
+/// pseudo, and hop-by-hop/framing headers, and merging structured `cookies` when provided.
+#[must_use]
+pub fn build_effective_compose_headers(
+    headers: &[ComposeKeyValue],
+    cookies: &[ComposeCookiePair],
+) -> Vec<(String, String)> {
+    let has_structured_cookies = !cookies.is_empty();
+    let mut effective = Vec::with_capacity(headers.len() + 1);
+
+    for h in headers {
+        if !h.enabled {
+            continue;
+        }
+        let key = h.key.trim();
+        if key.is_empty() || is_auto_managed_compose_header(key) {
+            continue;
+        }
+        if has_structured_cookies && key.eq_ignore_ascii_case("cookie") {
+            continue;
+        }
+        effective.push((key.to_string(), h.value.clone()));
+    }
+
+    if has_structured_cookies {
+        let mut pairs = Vec::new();
+        for c in cookies {
+            if !c.enabled {
+                continue;
+            }
+            let name = c.name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            pairs.push(format!("{name}={}", c.value));
+        }
+        if !pairs.is_empty() {
+            effective.push(("Cookie".to_string(), pairs.join("; ")));
+        }
+    }
+
+    effective
+}
 
 fn default_forward_str() -> String {
     "forward".to_string()

@@ -194,6 +194,7 @@ struct ColumnarFlows {
     stream_kinds: VecDeque<Option<String>>,
     stream_frame_counts: VecDeque<u32>,
     client_pids: VecDeque<Option<u32>>,
+    client_app_ids: VecDeque<Option<String>>,
     req_spans: VecDeque<BodyRecord>,
     res_spans: VecDeque<BodyRecord>,
     details: VecDeque<FlowExtraDetail>,
@@ -239,6 +240,7 @@ impl ColumnarFlows {
             stream_kinds: VecDeque::with_capacity(cap),
             stream_frame_counts: VecDeque::with_capacity(cap),
             client_pids: VecDeque::with_capacity(cap),
+            client_app_ids: VecDeque::with_capacity(cap),
             req_spans: VecDeque::with_capacity(cap),
             res_spans: VecDeque::with_capacity(cap),
             details: VecDeque::with_capacity(cap),
@@ -318,6 +320,7 @@ impl ColumnarFlows {
             self.stream_kinds.pop_front();
             self.stream_frame_counts.pop_front();
             self.client_pids.pop_front();
+            self.client_app_ids.pop_front();
             self.req_spans.pop_front();
             self.res_spans.pop_front();
             self.details.pop_front();
@@ -358,6 +361,7 @@ impl ColumnarFlows {
             stream_kind: self.stream_kinds.get(idx)?.clone(),
             stream_frame_count: *self.stream_frame_counts.get(idx)?,
             client_pid: *self.client_pids.get(idx)?,
+            client_app_id: self.client_app_ids.get(idx)?.clone(),
         })
     }
 
@@ -390,6 +394,7 @@ impl ColumnarFlows {
         self.stream_kinds.clear();
         self.stream_frame_counts.clear();
         self.client_pids.clear();
+        self.client_app_ids.clear();
         self.req_spans.clear();
         self.res_spans.clear();
         self.details.clear();
@@ -499,6 +504,7 @@ impl FlowStore {
         guard.stream_kinds.push_back(None);
         guard.stream_frame_counts.push_back(0);
         guard.client_pids.push_back(None);
+        guard.client_app_ids.push_back(None);
         guard.req_spans.push_back(BodyRecord {
             content_encoding: input.request_content_encoding,
             ..BodyRecord::default()
@@ -733,6 +739,23 @@ impl FlowStore {
         };
         if let Some(slot) = guard.client_pids.get_mut(idx) {
             *slot = client_pid;
+            let seq = guard.bump_seq_for(id);
+            if let Some(seq_slot) = guard.updated_seqs.get_mut(idx) {
+                *seq_slot = seq;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Attach the client app signing identifier (`NETransparentProxyProvider` attribution) to an existing flow.
+    pub fn set_flow_client_app(&self, id: FlowId, client_app_id: Option<String>) -> bool {
+        let mut guard = self.inner.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(idx) = guard.index_of(id) else {
+            return false;
+        };
+        if let Some(slot) = guard.client_app_ids.get_mut(idx) {
+            *slot = client_app_id;
             let seq = guard.bump_seq_for(id);
             if let Some(seq_slot) = guard.updated_seqs.get_mut(idx) {
                 *seq_slot = seq;
@@ -1857,6 +1880,7 @@ impl FlowStore {
         guard.stream_kinds.push_back(None);
         guard.stream_frame_counts.push_back(0);
         guard.client_pids.push_back(None);
+        guard.client_app_ids.push_back(None);
         guard.req_spans.push_back(BodyRecord::default());
         guard.res_spans.push_back(BodyRecord::default());
         guard.details.push_back(FlowExtraDetail {

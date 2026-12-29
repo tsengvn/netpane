@@ -12,7 +12,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use bytes::Bytes;
-use flow_store::{BodyPart, FlowStore, NewFlowInput, decode_body_bytes, is_uncompressed_encoding};
+use flow_store::{BodyPart, FlowStore, NewFlowInput};
 use http::header::{HeaderName, HeaderValue};
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, Version, header};
 use http_body::Frame;
@@ -24,11 +24,11 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use proxy_domain::{
     BlockMode, BreakpointMatchResult, BreakpointPhase, BreakpointResolution, CaCertStatus,
-    ComposeKeyValue, FlowKind, FlowRowSummary, FlowState, FlowTiming, MobilePortalStatus,
-    ScriptRuleMatch, SslDecision, SystemProxyStatus, TerminalEnvBundle, ThrottleProfile,
-    TrafficDecision, UpstreamProxyConfig, UpstreamScheme, build_effective_compose_headers,
-    build_terminal_env_bundle, client_hello_offers_h2, contains_ignore_ascii_case,
-    extract_tls_client_hello_sni, normalize_throttle_profile, validate_throttle_profile,
+    ComposeKeyValue, FlowKind, FlowRowSummary, FlowState, FlowTiming, SslDecision,
+    SystemProxyStatus, TerminalEnvBundle, ThrottleProfile, TrafficDecision, UpstreamProxyConfig,
+    UpstreamScheme, build_effective_compose_headers, build_terminal_env_bundle,
+    client_hello_offers_h2, contains_ignore_ascii_case, extract_tls_client_hello_sni,
+    normalize_throttle_profile, validate_throttle_profile,
 };
 use rustls::KeyLog;
 use rustls_pki_types::ServerName;
@@ -43,13 +43,8 @@ use crate::interceptors::breakpoints::{
     PausedBreakpointDraft, build_breakpoint_body_preview, build_effective_response_headers,
     parse_breakpoint_url,
 };
-use crate::interceptors::script_js::{
-    MAX_SCRIPT_BODY_BYTES, ScriptEngine, ScriptRequestInput, ScriptResponseInput,
-};
 use crate::interceptors::throttle::ThrottledIo;
 use crate::interceptors::{allow_block, dns_spoof, map_local, map_remote, throttle};
-use crate::mcp::McpRuntimeMetrics;
-use crate::mobile::{self, MobileLanManager};
 use crate::rules_table::RuleTableStore;
 use crate::sysproxy::{PinnedHostsStore, SystemProxyManager};
 use crate::tee_body::{
@@ -302,8 +297,6 @@ pub struct ProxyRuntimeState {
     pub ca: Arc<CertificateAuthority>,
     pub rules: Arc<RuleTableStore>,
     pub breakpoints: Arc<BreakpointManager>,
-    pub scripts: Arc<ScriptEngine>,
-    pub mobile: Arc<MobileLanManager>,
     pub throttle: Arc<ArcSwap<ThrottleProfile>>,
     pub throttle_notify: Arc<Notify>,
     pub upstream_tls_config_h2: Arc<rustls::ClientConfig>,
@@ -323,7 +316,6 @@ pub struct ProxyRuntimeState {
     pub control_addr: SocketAddr,
     pub runtime_dir: PathBuf,
     pub runtime_file: PathBuf,
-    pub mcp_metrics: McpRuntimeMetrics,
     pub auth_token: String,
     pub version: String,
     pub started_at_ms: u64,
@@ -429,18 +421,6 @@ impl ProxyRuntimeState {
     }
 
     #[must_use]
-    pub fn mobile_status(&self) -> MobilePortalStatus {
-        self.mobile.status(self.proxy_ipv4_addr.port())
-    }
-
-    pub async fn set_mobile_allow_remote(
-        self: &Arc<Self>,
-        allow: bool,
-    ) -> Result<MobilePortalStatus, String> {
-        self.mobile.set_allow_remote(self, allow).await
-    }
-
-    #[must_use]
     pub fn terminal_env_bundle(&self) -> TerminalEnvBundle {
         let ca_path = self.ca.cert_pem_path().to_string_lossy().into_owned();
         build_terminal_env_bundle(self.proxy_ipv4_addr.port(), &ca_path)
@@ -451,7 +431,7 @@ impl ProxyRuntimeState {
     pub fn validate_rule(&self, rule: &proxy_domain::RuleEntry) -> Result<(), &'static str> {
         crate::rules_table::validate_rule_entry(rule)?;
         if let proxy_domain::RuleAction::MapLocal { ref local_path, .. } = rule.action {
-            crate::mcp::validate_map_local_private_path(self, local_path)?;
+            crate::interceptors::map_local::validate_map_local_private_path(self, local_path)?;
         }
         Ok(())
     }
@@ -468,8 +448,8 @@ impl ProxyRuntimeState {
     /// Validate and sanitize rules imported from an untrusted `.netpane` session archive:
     /// - caps rule count at `MAX_RULES` (`4096`)
     /// - validates every rule with `validate_rule_entry` and private-path checks
-    /// - forces `enabled = false` on any imported `MapLocal` or `Script` rule so opening a
-    ///   third-party session archive can never silently enable local file exfiltration or JS execution.
+    /// - forces `enabled = false` on any imported `MapLocal` rule so opening a
+    ///   third-party session archive can never silently enable local file access.
     pub fn sanitize_imported_session_rules(
         &self,
         rules: Vec<proxy_domain::RuleEntry>,
@@ -480,10 +460,7 @@ impl ProxyRuntimeState {
         let mut sanitized = Vec::with_capacity(rules.len());
         for mut rule in rules {
             self.validate_rule(&rule)?;
-            if matches!(
-                rule.action,
-                proxy_domain::RuleAction::MapLocal { .. } | proxy_domain::RuleAction::Script { .. }
-            ) {
+            if matches!(rule.action, proxy_domain::RuleAction::MapLocal { .. }) {
                 rule.enabled = false;
             }
             sanitized.push(rule);
@@ -509,6 +486,7 @@ struct MitmOrigin {
     client_offers_h2: bool,
     downstream_is_h2: bool,
     client_pid: Option<u32>,
+    client_app_id: Option<String>,
 }
 
 struct ConnectTunnelCtx {
@@ -516,6 +494,7 @@ struct ConnectTunnelCtx {
     port: u16,
     peer_addr: SocketAddr,
     client_pid: Option<u32>,
+    client_app_id: Option<String>,
     started_at: Instant,
     started_at_ms: u64,
     req_headers_snapshot: Vec<(String, String)>,
@@ -549,15 +528,6 @@ struct ResponseBreakpointCtx {
     preserve_existing_rule_match: bool,
 }
 
-struct ResponseScriptCtx {
-    scripts: Vec<ScriptRuleMatch>,
-    req_method: String,
-    req_url: String,
-    req_headers: Vec<(String, String)>,
-    req_body_utf8: String,
-    preserve_existing_rule_match: bool,
-}
-
 struct UpstreamDispatchSpec {
     target_scheme: String,
     dial_host: String,
@@ -572,7 +542,6 @@ struct UpstreamDispatchSpec {
     hop_count: u32,
     request_body_already_recorded: bool,
     response_bp_ctx: Option<ResponseBreakpointCtx>,
-    response_script_ctx: Option<ResponseScriptCtx>,
     is_ws_upgrade: bool,
     downstream_on_upgrade: Option<hyper::upgrade::OnUpgrade>,
     effective_throttle: ThrottleProfile,
@@ -710,6 +679,316 @@ async fn handle_proxy_request(
     }
 }
 
+fn starts_with_http_method(bytes: &[u8]) -> bool {
+    const METHODS: &[&[u8]] = &[
+        b"GET ",
+        b"POST ",
+        b"PUT ",
+        b"DELETE ",
+        b"HEAD ",
+        b"OPTIONS ",
+        b"PATCH ",
+        b"TRACE ",
+        b"CONNECT ",
+    ];
+    METHODS.iter().any(|m| bytes.starts_with(m))
+}
+
+pub async fn run_transparent_stream<S>(
+    mut stream: S,
+    target_host: String,
+    target_port: u16,
+    source_app_id: Option<String>,
+    source_pid: Option<u32>,
+    state: Arc<ProxyRuntimeState>,
+    mut conn_shutdown: watch::Receiver<bool>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let started_at = Instant::now();
+    let started_at_ms = now_unix_ms();
+    let peer_addr = SocketAddr::from(([127, 0, 0, 1], 0));
+    let app_id = source_app_id.filter(|s| !s.trim().is_empty());
+    let pid = source_pid.filter(|&p| p > 0);
+
+    let (peek_buf, peek_err, proceed_bidi) = tokio::select! {
+        res = peek_initial_client_bytes(&mut stream) => res,
+        () = wait_for_shutdown(&mut conn_shutdown) => return,
+    };
+
+    if peek_buf.first() == Some(&0x16) {
+        let sni = extract_tls_client_hello_sni(&peek_buf);
+        let effective_host = sni.as_deref().unwrap_or(&target_host).to_string();
+        let ctx = ConnectTunnelCtx {
+            authority_host: target_host.clone(),
+            port: target_port,
+            peer_addr,
+            client_pid: pid,
+            client_app_id: app_id,
+            started_at,
+            started_at_ms,
+            req_headers_snapshot: Vec::new(),
+        };
+
+        if let Some((rule_id, mode)) =
+            allow_block::evaluate_connect_fast_block(&state.rules, &effective_host, target_port)
+        {
+            record_connect_blocked_flow(
+                &state,
+                &ctx.authority_host,
+                ctx.port,
+                ctx.peer_addr,
+                ctx.started_at,
+                ctx.started_at_ms,
+                ctx.req_headers_snapshot,
+                sni,
+                rule_id,
+                mode,
+            );
+            return;
+        }
+
+        let decision =
+            state
+                .rules
+                .evaluate_dual_ssl_connect(&ctx.authority_host, sni.as_deref(), ctx.port);
+        let connect_dns_spoof =
+            state
+                .rules
+                .find_dns_spoof_for_connect(&ctx.authority_host, sni.as_deref(), ctx.port);
+
+        if proceed_bidi && decision == SslDecision::Intercept {
+            let client_offers_h2 = client_hello_offers_h2(&peek_buf);
+            run_mitm_tunnel(
+                stream,
+                peek_buf,
+                ctx,
+                effective_host,
+                sni,
+                client_offers_h2,
+                connect_dns_spoof.map(|(_, ip)| ip),
+                state,
+                conn_shutdown,
+            )
+            .await;
+            return;
+        }
+
+        let passthrough_block = allow_block::evaluate_passthrough_host_block(
+            &state.rules,
+            &ctx.authority_host,
+            ctx.port,
+        )
+        .or_else(|| {
+            sni.as_deref()
+                .filter(|s| !s.eq_ignore_ascii_case(&ctx.authority_host))
+                .and_then(|s| {
+                    allow_block::evaluate_passthrough_host_block(&state.rules, s, ctx.port)
+                })
+        });
+        if let Some((rule_id, mode)) = passthrough_block {
+            record_connect_blocked_flow(
+                &state,
+                &ctx.authority_host,
+                ctx.port,
+                ctx.peer_addr,
+                ctx.started_at,
+                ctx.started_at_ms,
+                ctx.req_headers_snapshot,
+                sni,
+                rule_id,
+                mode,
+            );
+            return;
+        }
+
+        let passthrough_reason = decision.passthrough_reason().unwrap_or("ssl_disabled");
+        let (connect_throttle_rule_id, connect_throttle) = match state
+            .rules
+            .evaluate_connect_throttle_rule(&ctx.authority_host, sni.as_deref(), ctx.port)
+        {
+            Some((rid, prof)) => (Some(rid), prof),
+            None => (None, state.throttle_profile()),
+        };
+        if let Some(reason) = throttle::check_drop(&connect_throttle) {
+            record_connect_failure(
+                &state,
+                &ctx.authority_host,
+                ctx.port,
+                ctx.peer_addr,
+                ctx.started_at,
+                ctx.started_at_ms,
+                ctx.req_headers_snapshot,
+                sni,
+                StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+                reason.message().to_string(),
+            );
+            return;
+        }
+        let delay_ms = throttle::compute_delay_ms(&connect_throttle);
+        if delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+
+        let spoof_ip = connect_dns_spoof.as_ref().map(|(_, ip)| *ip);
+        let dial_started = Instant::now();
+        let upstream =
+            match connect_upstream_tcp_or_tunnel(&ctx.authority_host, ctx.port, spoof_ip, &state)
+                .await
+            {
+                Ok(up) => {
+                    if connect_throttle_rule_id.is_some() {
+                        ThrottledIo::new(up, &connect_throttle)
+                    } else {
+                        ThrottledIo::new_live_with_notify(
+                            up,
+                            Arc::clone(&state.throttle),
+                            Arc::clone(&state.throttle_notify),
+                        )
+                    }
+                }
+                Err((status, msg)) => {
+                    record_connect_failure(
+                        &state,
+                        &ctx.authority_host,
+                        ctx.port,
+                        ctx.peer_addr,
+                        ctx.started_at,
+                        ctx.started_at_ms,
+                        ctx.req_headers_snapshot,
+                        sni,
+                        status.as_u16(),
+                        msg,
+                    );
+                    return;
+                }
+            };
+        let dns_connect_ms = u64::try_from(dial_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        run_blind_tunnel(
+            stream,
+            peek_buf,
+            peek_err,
+            proceed_bidi,
+            upstream,
+            ctx,
+            dns_connect_ms,
+            sni,
+            passthrough_reason,
+            connect_dns_spoof,
+            connect_throttle_rule_id.filter(|_| connect_throttle.enabled),
+            state,
+            conn_shutdown,
+        )
+        .await;
+        return;
+    }
+
+    if starts_with_http_method(&peek_buf) {
+        let prefixed = PrefixedIo::new(peek_buf, stream);
+        let req_wire_queue = new_wire_header_queue();
+        let sniffed_stream = WireHeaderSniffer::new(
+            prefixed,
+            SniffMode::ClientRequests,
+            Arc::clone(&req_wire_queue),
+        );
+        let io = TokioIo::new(sniffed_stream);
+        let req_shutdown = conn_shutdown.clone();
+        let default_target = (target_host, target_port);
+        let service = service_fn(move |req| {
+            let st = Arc::clone(&state);
+            let wire_q = Arc::clone(&req_wire_queue);
+            let shutdown = req_shutdown.clone();
+            let app = app_id.clone();
+            let fallback = default_target.clone();
+            async move {
+                let wire_hdrs = pop_wire_headers(&wire_q);
+                if req.method() == Method::CONNECT {
+                    handle_connect(req, peer_addr, pid, st, wire_hdrs, shutdown).await
+                } else {
+                    handle_http_forward_inner(
+                        req,
+                        peer_addr,
+                        pid,
+                        app,
+                        Some(fallback),
+                        st,
+                        wire_hdrs,
+                        shutdown,
+                    )
+                    .await
+                }
+            }
+        });
+        let conn = server_h1::Builder::new()
+            .preserve_header_case(true)
+            .title_case_headers(false)
+            .serve_connection(io, service)
+            .with_upgrades();
+        tokio::pin!(conn);
+        tokio::select! {
+            _ = &mut conn => {}
+            () = wait_for_shutdown(&mut conn_shutdown) => {
+                conn.as_mut().graceful_shutdown();
+                let _ = tokio::time::timeout(Duration::from_millis(100), conn).await;
+            }
+        }
+        return;
+    }
+
+    // Branch C: arbitrary non-TLS, non-HTTP TCP stream
+    let ctx = ConnectTunnelCtx {
+        authority_host: target_host,
+        port: target_port,
+        peer_addr,
+        client_pid: pid,
+        client_app_id: app_id,
+        started_at,
+        started_at_ms,
+        req_headers_snapshot: Vec::new(),
+    };
+    let dial_started = Instant::now();
+    let upstream =
+        match connect_upstream_tcp_or_tunnel(&ctx.authority_host, ctx.port, None, &state).await {
+            Ok(up) => ThrottledIo::new_live_with_notify(
+                up,
+                Arc::clone(&state.throttle),
+                Arc::clone(&state.throttle_notify),
+            ),
+            Err((status, msg)) => {
+                record_connect_failure(
+                    &state,
+                    &ctx.authority_host,
+                    ctx.port,
+                    ctx.peer_addr,
+                    ctx.started_at,
+                    ctx.started_at_ms,
+                    ctx.req_headers_snapshot,
+                    None,
+                    status.as_u16(),
+                    msg,
+                );
+                return;
+            }
+        };
+    let dns_connect_ms = u64::try_from(dial_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    run_blind_tunnel(
+        stream,
+        peek_buf,
+        peek_err,
+        proceed_bidi,
+        upstream,
+        ctx,
+        dns_connect_ms,
+        None,
+        "non_tls_stream",
+        None,
+        None,
+        state,
+        conn_shutdown,
+    )
+    .await;
+}
+
 async fn handle_http_forward(
     req: Request<Incoming>,
     peer_addr: SocketAddr,
@@ -718,22 +997,51 @@ async fn handle_http_forward(
     wire_req_headers: Option<Vec<(String, String)>>,
     conn_shutdown: watch::Receiver<bool>,
 ) -> Result<Response<ProxyBody>, DropConnectionError> {
+    handle_http_forward_inner(
+        req,
+        peer_addr,
+        client_pid,
+        None,
+        None,
+        state,
+        wire_req_headers,
+        conn_shutdown,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_http_forward_inner(
+    req: Request<Incoming>,
+    peer_addr: SocketAddr,
+    client_pid: Option<u32>,
+    client_app_id: Option<String>,
+    default_target: Option<(String, u16)>,
+    state: Arc<ProxyRuntimeState>,
+    wire_req_headers: Option<Vec<(String, String)>>,
+    conn_shutdown: watch::Receiver<bool>,
+) -> Result<Response<ProxyBody>, DropConnectionError> {
     let started_at = Instant::now();
     let started_at_ms = now_unix_ms();
 
-    let Some(target) = parse_http_target(req.uri(), req.headers()) else {
+    let Some(target) = parse_http_target(req.uri(), req.headers()).or_else(|| {
+        let (host, port) = default_target?;
+        let origin_path = req
+            .uri()
+            .path_and_query()
+            .map_or_else(|| "/".to_string(), |pq| pq.as_str().to_string());
+        Some(HttpTarget {
+            scheme: "http".to_string(),
+            host,
+            port,
+            origin_path,
+        })
+    }) else {
         return Ok(text_response(
             StatusCode::BAD_REQUEST,
             "400 Bad Request: missing target host",
         ));
     };
-
-    if mobile::is_captive_portal_host(&target.host) {
-        return Ok(mobile::build_captive_portal_response(
-            &target.origin_path,
-            state.ca.cert_pem(),
-        ));
-    }
 
     let capture_paused = state.capture_paused.load(Ordering::Relaxed);
     let hop_count = count_netpane_hops(req.headers());
@@ -788,6 +1096,9 @@ async fn handle_http_forward(
             .set_flow_tls_meta(id, Some("HTTP/1.1".to_string()), false, None);
         if client_pid.is_some() {
             state.store.set_flow_client_pid(id, client_pid);
+        }
+        if client_app_id.is_some() {
+            state.store.set_flow_client_app(id, client_app_id);
         }
         Some(id)
     };
@@ -912,6 +1223,7 @@ async fn handle_connect(
         port,
         peer_addr,
         client_pid,
+        client_app_id: None,
         started_at,
         started_at_ms,
         req_headers_snapshot,
@@ -1346,6 +1658,11 @@ async fn run_blind_tunnel<S: AsyncRead + AsyncWrite + Unpin, U: AsyncRead + Asyn
         if ctx.client_pid.is_some() {
             state.store.set_flow_client_pid(id, ctx.client_pid);
         }
+        if ctx.client_app_id.is_some() {
+            state
+                .store
+                .set_flow_client_app(id, ctx.client_app_id.clone());
+        }
         if let Some((rule_id, spoof_ip)) = connect_dns_spoof {
             state.store.set_flow_rule_match(
                 id,
@@ -1400,12 +1717,15 @@ async fn run_blind_tunnel<S: AsyncRead + AsyncWrite + Unpin, U: AsyncRead + Asyn
     }
 
     if let Some(id) = flow_id {
-        if let Some(pid) = ctx.client_pid
+        if (ctx.client_pid.is_some() || ctx.client_app_id.is_some())
             && state.app_radar_enabled.load(Ordering::Relaxed)
         {
-            state
-                .app_radar
-                .record_flow_bytes(pid, client_to_server, server_to_client);
+            state.app_radar.record_flow_bytes_with_app(
+                ctx.client_pid.unwrap_or(0),
+                ctx.client_app_id.as_deref(),
+                client_to_server,
+                server_to_client,
+            );
         }
         state
             .store
@@ -1587,6 +1907,7 @@ async fn run_mitm_tunnel<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         client_offers_h2,
         downstream_is_h2,
         client_pid: ctx.client_pid,
+        client_app_id: ctx.client_app_id,
     });
 
     let peer_addr = ctx.peer_addr;
@@ -1741,6 +2062,11 @@ async fn handle_mitm_request(
         if origin.client_pid.is_some() {
             state.store.set_flow_client_pid(id, origin.client_pid);
         }
+        if origin.client_app_id.is_some() {
+            state
+                .store
+                .set_flow_client_app(id, origin.client_app_id.clone());
+        }
         Some(id)
     };
 
@@ -1792,7 +2118,7 @@ async fn dispatch_with_traffic_rules(
 
     let req_exceeds_bp_limit = declared_content_length(req.headers())
         .is_some_and(|len| len > MAX_BREAKPOINT_BODY_BYTES as u64);
-    let (mut req, mut request_body_already_recorded, mut buffered_req_body) = if bp_match.matched
+    let (req, request_body_already_recorded, buffered_req_body) = if bp_match.matched
         && bp_match.intercept_request
         && state.breakpoints.can_pause()
         && !req_exceeds_bp_limit
@@ -1814,68 +2140,6 @@ async fn dispatch_with_traffic_rules(
             false,
             None,
         )
-    };
-
-    let matching_scripts = if !is_ws_upgrade {
-        state
-            .rules
-            .evaluate_script_rules(req.method().as_str(), &ctx.eval_url)
-    } else {
-        Vec::new()
-    };
-    let req_scripts: Vec<ScriptRuleMatch> = matching_scripts
-        .iter()
-        .filter(|s| s.intercept_request)
-        .cloned()
-        .collect();
-    let res_scripts: Vec<ScriptRuleMatch> = matching_scripts
-        .into_iter()
-        .filter(|s| s.intercept_response)
-        .collect();
-
-    let mut matched_script_req_rule_id: Option<String> = None;
-    if !req_scripts.is_empty() {
-        match run_request_scripts_mid_flight(
-            req,
-            &mut ctx,
-            &req_scripts,
-            request_body_already_recorded,
-            buffered_req_body,
-            &state,
-        )
-        .await
-        {
-            RequestScriptStepOutcome::Continue {
-                req: updated_req,
-                body_already_recorded,
-                buffered_body,
-                script_rule_id,
-            } => {
-                req = updated_req;
-                request_body_already_recorded = body_already_recorded;
-                buffered_req_body = buffered_body;
-                matched_script_req_rule_id = script_rule_id;
-            }
-            RequestScriptStepOutcome::Respond(resp) => return Ok(resp),
-        }
-    }
-
-    let req_body_utf8_for_res_script = buffered_req_body
-        .as_ref()
-        .and_then(|(b, _)| std::str::from_utf8(b).ok().map(ToString::to_string))
-        .unwrap_or_default();
-
-    let response_script_ctx = if !res_scripts.is_empty() {
-        Some(ResponseScriptCtx {
-            scripts: res_scripts,
-            req_method: req.method().as_str().to_string(),
-            req_url: ctx.eval_url.clone(),
-            req_headers: ctx.req_headers_snapshot.clone(),
-            req_body_utf8: req_body_utf8_for_res_script,
-            preserve_existing_rule_match: false,
-        })
-    } else {
-        None
     };
 
     let response_bp_ctx = if bp_match.matched
@@ -2187,11 +2451,6 @@ async fn dispatch_with_traffic_rules(
                 bp.preserve_existing_rule_match = true;
                 bp
             });
-            let response_script_ctx = response_script_ctx.map(|mut sc| {
-                sc.preserve_existing_rule_match = true;
-                sc
-            });
-
             forward_to_upstream(
                 req,
                 ctx.flow_id,
@@ -2210,7 +2469,6 @@ async fn dispatch_with_traffic_rules(
                     hop_count: ctx.hop_count,
                     request_body_already_recorded,
                     response_bp_ctx,
-                    response_script_ctx,
                     is_ws_upgrade,
                     downstream_on_upgrade,
                     effective_throttle,
@@ -2302,16 +2560,6 @@ async fn dispatch_with_traffic_rules(
                     );
                     preserve_existing = true;
                 }
-            } else if let Some(ref script_rid) = matched_script_req_rule_id {
-                if let Some(id) = ctx.flow_id {
-                    state.store.set_flow_rule_match(
-                        id,
-                        Some(script_rid.clone()),
-                        Some("script".to_string()),
-                        None,
-                    );
-                    preserve_existing = true;
-                }
             } else if let Some(allow_id) = allow_rule_id
                 && !request_body_already_recorded
                 && response_bp_ctx.is_none()
@@ -2329,11 +2577,6 @@ async fn dispatch_with_traffic_rules(
                 bp.preserve_existing_rule_match = preserve_existing;
                 bp
             });
-            let response_script_ctx = response_script_ctx.map(|mut sc| {
-                sc.preserve_existing_rule_match = preserve_existing;
-                sc
-            });
-
             forward_to_upstream(
                 req,
                 ctx.flow_id,
@@ -2352,7 +2595,6 @@ async fn dispatch_with_traffic_rules(
                     hop_count: ctx.hop_count,
                     request_body_already_recorded,
                     response_bp_ctx,
-                    response_script_ctx,
                     is_ws_upgrade,
                     downstream_on_upgrade,
                     effective_throttle,
@@ -2803,7 +3045,6 @@ async fn forward_to_upstream_http(
         ttfb_ms,
         spec.downstream_is_h2,
         spec.response_bp_ctx,
-        spec.response_script_ctx,
         &state,
     )
     .await
@@ -3023,7 +3264,6 @@ async fn forward_to_upstream_https(
                 ttfb_ms,
                 spec.downstream_is_h2,
                 spec.response_bp_ctx,
-                spec.response_script_ctx,
                 &state,
             )
             .await
@@ -3125,7 +3365,6 @@ async fn forward_to_upstream_https(
                 ttfb_ms,
                 spec.downstream_is_h2,
                 spec.response_bp_ctx,
-                spec.response_script_ctx,
                 &state,
             )
             .await
@@ -3653,315 +3892,6 @@ async fn intercept_request_mid_flight(
     }
 }
 
-enum RequestScriptStepOutcome {
-    Continue {
-        req: Request<ProxyReqBody>,
-        body_already_recorded: bool,
-        buffered_body: Option<(Bytes, bool)>,
-        script_rule_id: Option<String>,
-    },
-    Respond(Response<ProxyBody>),
-}
-
-async fn run_request_scripts_mid_flight(
-    req: Request<ProxyReqBody>,
-    ctx: &mut TrafficEvalContext,
-    scripts: &[ScriptRuleMatch],
-    mut body_already_recorded: bool,
-    mut buffered_body: Option<(Bytes, bool)>,
-    state: &Arc<ProxyRuntimeState>,
-) -> RequestScriptStepOutcome {
-    let (mut req_parts, req_body) = req.into_parts();
-    let req_exceeds_limit = declared_content_length(&req_parts.headers)
-        .is_some_and(|len| len > MAX_SCRIPT_BODY_BYTES as u64);
-
-    let (mut req_bytes, mut overflow_body): (Bytes, Option<ProxyReqBody>) =
-        if let Some((ref existing, _)) = buffered_body {
-            (existing.clone(), None)
-        } else if req_exceeds_limit {
-            (Bytes::new(), Some(req_body))
-        } else {
-            match req_body {
-                ProxyReqBody::Full { body } => match body.collect().await {
-                    Ok(collected) => (collected.to_bytes(), None),
-                    Err(_) => (Bytes::new(), None),
-                },
-                ProxyReqBody::Incoming { body } => {
-                    match collect_bounded_incoming_body(body, MAX_SCRIPT_BODY_BYTES).await {
-                        BoundedIncomingBody::Collected {
-                            bytes,
-                            total_wire,
-                            trailers,
-                        } => {
-                            if let Some(id) = ctx.flow_id {
-                                let _ = state.store.replace_body(
-                                    id,
-                                    BodyPart::Request,
-                                    &bytes,
-                                    ctx.req_content_encoding.clone(),
-                                    Some(total_wire),
-                                    false,
-                                );
-                                if !trailers.is_empty() {
-                                    state.store.append_trailers(id, BodyPart::Request, trailers);
-                                }
-                            }
-                            body_already_recorded = true;
-                            buffered_body = Some((bytes.clone(), false));
-                            (bytes, None)
-                        }
-                        BoundedIncomingBody::Overflowed {
-                            prefix,
-                            next_frame,
-                            remainder,
-                        } => (
-                            Bytes::new(),
-                            Some(ProxyReqBody::chained(prefix, next_frame, remainder)),
-                        ),
-                    }
-                }
-                ProxyReqBody::Chained { body } => {
-                    (Bytes::new(), Some(ProxyReqBody::Chained { body }))
-                }
-            }
-        };
-
-    let mut current_body_str = if overflow_body.is_some() || req_bytes.is_empty() {
-        String::new()
-    } else if is_uncompressed_encoding(ctx.req_content_encoding.as_deref()) {
-        std::str::from_utf8(&req_bytes)
-            .map(ToString::to_string)
-            .unwrap_or_default()
-    } else {
-        decode_body_bytes(
-            &req_bytes,
-            ctx.req_content_encoding.as_deref(),
-            MAX_SCRIPT_BODY_BYTES,
-        )
-        .ok()
-        .and_then(|decoded| String::from_utf8(decoded).ok())
-        .unwrap_or_default()
-    };
-
-    let mut any_ran_rule_id: Option<String> = None;
-    let mut any_mutated = false;
-    let mut any_body_mutated = false;
-
-    for script in scripts {
-        let outcome = state
-            .scripts
-            .run_on_request(
-                script.code.clone(),
-                ctx.flow_id,
-                Some(script.rule_id.clone()),
-                ScriptRequestInput {
-                    method: req_parts.method.as_str().to_string(),
-                    url: ctx.eval_url.clone(),
-                    headers: ctx.req_headers_snapshot.clone(),
-                    body: current_body_str.clone(),
-                },
-            )
-            .await;
-
-        if outcome.error.is_some() {
-            // Fail-open on user script error or runtime limit.
-            continue;
-        }
-        if outcome.ran_callback {
-            any_ran_rule_id = Some(script.rule_id.clone());
-        }
-
-        if let Some(synth) = outcome.short_circuit {
-            let status = StatusCode::from_u16(synth.status).unwrap_or(StatusCode::OK);
-            let body_bytes = Bytes::from(synth.body.into_bytes());
-            let mut resp_headers_list = Vec::with_capacity(synth.headers.len() + 1);
-            let mut header_map = HeaderMap::new();
-            for (k, v) in synth.headers {
-                if k.eq_ignore_ascii_case("content-length")
-                    || k.eq_ignore_ascii_case("transfer-encoding")
-                {
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(&v),
-                ) {
-                    header_map.append(hn, hv);
-                    resp_headers_list.push((k, v));
-                }
-            }
-            let len_str = body_bytes.len().to_string();
-            if let Ok(len_val) = HeaderValue::from_str(&len_str) {
-                header_map.insert(header::CONTENT_LENGTH, len_val);
-            }
-            resp_headers_list.push(("Content-Length".to_string(), len_str));
-            if ctx.downstream_is_h2 {
-                strip_h2_forbidden_headers(&mut header_map);
-            }
-            let content_type = header_value_string(&header_map, header::CONTENT_TYPE);
-            finish_synthetic_flow(
-                state,
-                ctx.flow_id,
-                ctx.started_at,
-                Some(script.rule_id.clone()),
-                Some("script".to_string()),
-                None,
-                status.as_u16(),
-                resp_headers_list,
-                content_type,
-                &body_bytes,
-                None,
-            );
-            let mut resp = Response::new(ProxyBody::full(body_bytes));
-            *resp.status_mut() = status;
-            *resp.version_mut() = if ctx.downstream_is_h2 {
-                Version::HTTP_2
-            } else {
-                Version::HTTP_11
-            };
-            *resp.headers_mut() = header_map;
-            return RequestScriptStepOutcome::Respond(resp);
-        }
-
-        if !outcome.mutated {
-            continue;
-        }
-        any_mutated = true;
-
-        // Method mutation
-        let m_trim = outcome.method.trim();
-        if !m_trim.is_empty()
-            && !m_trim.eq_ignore_ascii_case(req_parts.method.as_str())
-            && !m_trim.bytes().any(|b| b <= 0x20 || b >= 0x7f)
-            && let Ok(parsed_method) = Method::from_bytes(m_trim.to_ascii_uppercase().as_bytes())
-        {
-            req_parts.method = parsed_method;
-        }
-
-        // URL mutation
-        let mut url_changed = false;
-        let u_trim = outcome.url.trim();
-        if !u_trim.is_empty() && u_trim != ctx.eval_url {
-            if u_trim.bytes().any(|b| b < 0x20 || b == 0x7f) {
-                state.scripts.logs.push(
-                    ctx.flow_id,
-                    Some(script.rule_id.clone()),
-                    "error",
-                    "script mutated URL contains control characters; ignoring URL change",
-                );
-            } else if let Ok(parsed) = parse_breakpoint_url(u_trim) {
-                if is_self_loop(&parsed.host, parsed.port, state) {
-                    record_loop_detected_existing_flow(state, ctx.flow_id, ctx.started_at);
-                    return RequestScriptStepOutcome::Respond(text_response_versioned(
-                        StatusCode::LOOP_DETECTED,
-                        "508 Loop Detected: script URL mutation self-loop guard triggered",
-                        ctx.downstream_is_h2,
-                    ));
-                }
-                ctx.original_scheme = parsed.scheme;
-                ctx.original_dial_host = parsed.host.clone();
-                ctx.original_sni_host = parsed.host;
-                ctx.original_port = parsed.port;
-                ctx.original_path_and_query = parsed.path_and_query;
-                ctx.original_authority = format_host_header(
-                    &ctx.original_sni_host,
-                    ctx.original_port,
-                    &ctx.original_scheme,
-                );
-                ctx.eval_url = format_eval_url(
-                    &ctx.original_scheme,
-                    &ctx.original_sni_host,
-                    ctx.original_port,
-                    &ctx.original_path_and_query,
-                );
-                url_changed = true;
-            }
-        }
-
-        // Header mutation
-        if outcome.headers_mutated || url_changed {
-            let mut next_map = HeaderMap::new();
-            let mut next_snap = Vec::with_capacity(outcome.headers.len());
-            for (k, v) in outcome.headers {
-                if k.bytes().any(|b| b <= 0x20 || b >= 0x7f)
-                    || v.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
-                {
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    HeaderName::from_bytes(k.as_bytes()),
-                    HeaderValue::from_str(&v),
-                ) {
-                    next_map.append(hn, hv);
-                    next_snap.push((k, v));
-                }
-            }
-            if url_changed {
-                if let Ok(hv) = HeaderValue::from_str(&ctx.original_authority) {
-                    next_map.insert(header::HOST, hv);
-                }
-                next_snap.retain(|(k, _)| !k.eq_ignore_ascii_case("host"));
-                next_snap.insert(0, ("Host".to_string(), ctx.original_authority.clone()));
-            }
-            req_parts.headers = next_map;
-            ctx.req_headers_snapshot = next_snap;
-        }
-
-        // Body mutation
-        if outcome.body_mutated && overflow_body.is_none() {
-            current_body_str = outcome.body;
-            req_bytes = Bytes::from(current_body_str.as_bytes().to_vec());
-            any_body_mutated = true;
-            req_parts.headers.remove(header::CONTENT_ENCODING);
-            ctx.req_headers_snapshot
-                .retain(|(k, _)| !k.eq_ignore_ascii_case("content-encoding"));
-            ctx.req_content_encoding = None;
-        }
-    }
-
-    if overflow_body.is_none() && (any_body_mutated || body_already_recorded) {
-        normalize_materialized_request_framing(
-            &mut req_parts.headers,
-            &mut ctx.req_headers_snapshot,
-            req_bytes.len(),
-            any_body_mutated,
-        );
-    }
-
-    if any_mutated && let Some(id) = ctx.flow_id {
-        let _ = state.store.update_flow_request(
-            id,
-            req_parts.method.as_str().to_string(),
-            ctx.original_scheme.clone(),
-            ctx.original_sni_host.clone(),
-            ctx.original_port,
-            ctx.original_path_and_query.clone(),
-            ctx.req_headers_snapshot.clone(),
-            ctx.req_content_encoding.clone(),
-            if any_body_mutated {
-                Some(req_bytes.as_ref())
-            } else {
-                None
-            },
-        );
-    }
-
-    let final_body = match overflow_body.take() {
-        Some(b) => b,
-        None => {
-            buffered_body = Some((req_bytes.clone(), false));
-            ProxyReqBody::full(req_bytes)
-        }
-    };
-
-    RequestScriptStepOutcome::Continue {
-        req: Request::from_parts(req_parts, final_body),
-        body_already_recorded,
-        buffered_body,
-        script_rule_id: any_ran_rule_id,
-    }
-}
-
 enum ResponseStreamBody {
     Incoming(Incoming),
     Chained(ChainedIncomingBody),
@@ -3969,9 +3899,9 @@ enum ResponseStreamBody {
 
 #[allow(clippy::too_many_arguments)]
 async fn finalize_upstream_response(
-    mut res_parts: http::response::Parts,
+    res_parts: http::response::Parts,
     res_body: Incoming,
-    mut response_headers: Vec<(String, String)>,
+    response_headers: Vec<(String, String)>,
     flow_id: Option<u64>,
     started_at: Instant,
     ttfb_at: Instant,
@@ -3979,271 +3909,10 @@ async fn finalize_upstream_response(
     ttfb_ms: u64,
     downstream_is_h2: bool,
     response_bp_ctx: Option<ResponseBreakpointCtx>,
-    response_script_ctx: Option<ResponseScriptCtx>,
     state: &Arc<ProxyRuntimeState>,
 ) -> Result<Response<ProxyBody>, DropConnectionError> {
     let initial_content_type = header_value_string(&res_parts.headers, header::CONTENT_TYPE);
     let is_sse = ws_sse::is_sse_content_type(initial_content_type.as_deref());
-
-    let res_exceeds_script_limit = declared_content_length(&res_parts.headers)
-        .is_some_and(|len| len > MAX_SCRIPT_BODY_BYTES as u64);
-
-    if !is_sse
-        && res_parts.status != StatusCode::SWITCHING_PROTOCOLS
-        && let Some(script_ctx) = response_script_ctx
-        && !res_exceeds_script_limit
-    {
-        match collect_bounded_incoming_body(res_body, MAX_SCRIPT_BODY_BYTES).await {
-            BoundedIncomingBody::Collected {
-                bytes: raw_res_bytes,
-                total_wire,
-                trailers: res_trailers,
-            } => {
-                if let Some(id) = flow_id
-                    && !res_trailers.is_empty()
-                {
-                    state
-                        .store
-                        .append_trailers(id, BodyPart::Response, res_trailers);
-                }
-
-                let mut res_content_encoding =
-                    header_value_string(&res_parts.headers, header::CONTENT_ENCODING);
-                let decoded_utf8_opt = if raw_res_bytes.is_empty() {
-                    Some(String::new())
-                } else if is_uncompressed_encoding(res_content_encoding.as_deref()) {
-                    std::str::from_utf8(&raw_res_bytes)
-                        .ok()
-                        .map(ToString::to_string)
-                } else {
-                    decode_body_bytes(
-                        &raw_res_bytes,
-                        res_content_encoding.as_deref(),
-                        MAX_SCRIPT_BODY_BYTES,
-                    )
-                    .ok()
-                    .and_then(|decoded| String::from_utf8(decoded).ok())
-                };
-
-                let mut current_body_str = decoded_utf8_opt.clone().unwrap_or_default();
-                let mut any_script_ran_id: Option<String> = None;
-                let mut any_body_mutated = false;
-
-                for script in &script_ctx.scripts {
-                    let outcome = state
-                        .scripts
-                        .run_on_response(
-                            script.code.clone(),
-                            flow_id,
-                            Some(script.rule_id.clone()),
-                            ScriptRequestInput {
-                                method: script_ctx.req_method.clone(),
-                                url: script_ctx.req_url.clone(),
-                                headers: script_ctx.req_headers.clone(),
-                                body: script_ctx.req_body_utf8.clone(),
-                            },
-                            ScriptResponseInput {
-                                status: res_parts.status.as_u16(),
-                                headers: response_headers.clone(),
-                                body: current_body_str.clone(),
-                            },
-                        )
-                        .await;
-
-                    if outcome.error.is_some() {
-                        continue;
-                    }
-                    if outcome.ran_callback {
-                        any_script_ran_id = Some(script.rule_id.clone());
-                    }
-                    if !outcome.mutated {
-                        continue;
-                    }
-
-                    if let Ok(st) = StatusCode::from_u16(outcome.status) {
-                        res_parts.status = st;
-                    }
-                    if outcome.headers_mutated {
-                        let mut next_map = HeaderMap::new();
-                        let mut next_list = Vec::with_capacity(outcome.headers.len());
-                        for (k, v) in outcome.headers {
-                            if k.bytes().any(|b| b <= 0x20 || b >= 0x7f)
-                                || v.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
-                            {
-                                continue;
-                            }
-                            if let (Ok(hn), Ok(hv)) = (
-                                HeaderName::from_bytes(k.as_bytes()),
-                                HeaderValue::from_str(&v),
-                            ) {
-                                next_map.append(hn, hv);
-                                next_list.push((k, v));
-                            }
-                        }
-                        if downstream_is_h2 {
-                            strip_h2_forbidden_headers(&mut next_map);
-                        }
-                        res_parts.headers = next_map;
-                        response_headers = next_list;
-                    }
-                    if outcome.body_mutated {
-                        current_body_str = outcome.body;
-                        any_body_mutated = true;
-                    }
-                }
-
-                let (final_bytes, final_wire_len) = if any_body_mutated {
-                    let b = Bytes::from(current_body_str.into_bytes());
-                    res_parts.headers.remove(header::CONTENT_ENCODING);
-                    res_parts.headers.remove(header::TRANSFER_ENCODING);
-                    response_headers.retain(|(k, _)| {
-                        !k.eq_ignore_ascii_case("content-encoding")
-                            && !k.eq_ignore_ascii_case("transfer-encoding")
-                            && !k.eq_ignore_ascii_case("content-length")
-                    });
-                    let len_str = b.len().to_string();
-                    if let Ok(len_val) = HeaderValue::from_str(&len_str) {
-                        res_parts.headers.insert(header::CONTENT_LENGTH, len_val);
-                    }
-                    response_headers.push(("Content-Length".to_string(), len_str));
-                    res_content_encoding = None;
-                    let w = b.len() as u64;
-                    (b, w)
-                } else {
-                    (raw_res_bytes, total_wire)
-                };
-
-                if let Some(id) = flow_id
-                    && !script_ctx.preserve_existing_rule_match
-                    && let Some(ref script_rid) = any_script_ran_id
-                {
-                    state.store.set_flow_rule_match(
-                        id,
-                        Some(script_rid.clone()),
-                        Some("script".to_string()),
-                        None,
-                    );
-                }
-
-                if let Some(mut bp_ctx) = response_bp_ctx
-                    && state.breakpoints.can_pause()
-                    && final_bytes.len() <= MAX_BREAKPOINT_BODY_BYTES
-                {
-                    if any_script_ran_id.is_some() {
-                        bp_ctx.preserve_existing_rule_match = true;
-                    }
-                    return intercept_response_mid_flight(
-                        res_parts,
-                        response_headers,
-                        final_bytes,
-                        final_wire_len,
-                        false,
-                        flow_id,
-                        started_at,
-                        ttfb_at,
-                        dns_connect_ms,
-                        ttfb_ms,
-                        downstream_is_h2,
-                        bp_ctx,
-                        state,
-                    )
-                    .await;
-                }
-
-                let final_status = res_parts.status.as_u16();
-                let final_ct = header_value_string(&res_parts.headers, header::CONTENT_TYPE);
-                if let Some(id) = flow_id {
-                    state.store.set_response_head(
-                        id,
-                        final_status,
-                        response_headers,
-                        final_ct,
-                        res_content_encoding.clone(),
-                        Some(dns_connect_ms),
-                        Some(ttfb_ms),
-                    );
-                    let _ = state.store.replace_body(
-                        id,
-                        BodyPart::Response,
-                        &final_bytes,
-                        res_content_encoding,
-                        Some(final_wire_len),
-                        false,
-                    );
-                    let total_ms =
-                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    let transfer_ms =
-                        u64::try_from(ttfb_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    if let Some(summary) = state.store.complete_flow(
-                        id,
-                        Some(final_status),
-                        total_ms,
-                        FlowTiming {
-                            dns_connect_ms: Some(dns_connect_ms),
-                            ttfb_ms: Some(ttfb_ms),
-                            transfer_ms: Some(transfer_ms),
-                            total_ms: Some(total_ms),
-                        },
-                        None,
-                        false,
-                    ) {
-                        let _ = state.event_tx.send(summary);
-                    }
-                }
-                return Ok(Response::from_parts(
-                    res_parts,
-                    ProxyBody::full(final_bytes),
-                ));
-            }
-            BoundedIncomingBody::Overflowed {
-                prefix,
-                next_frame,
-                remainder,
-            } => {
-                // Exceeded 4 MiB script body cap: stream untouched without stalling.
-                let status_code = res_parts.status.as_u16();
-                let content_type = initial_content_type;
-                let content_encoding =
-                    header_value_string(&res_parts.headers, header::CONTENT_ENCODING);
-                let finish_ctx = if let Some(id) = flow_id {
-                    state.store.set_response_head(
-                        id,
-                        status_code,
-                        response_headers,
-                        content_type,
-                        content_encoding,
-                        Some(dns_connect_ms),
-                        Some(ttfb_ms),
-                    );
-                    Some(ResponseFinishCtx {
-                        store: Arc::clone(&state.store),
-                        flow_id: id,
-                        started_at,
-                        ttfb_at,
-                        dns_connect_ms: Some(dns_connect_ms),
-                        ttfb_ms: Some(ttfb_ms),
-                        status_code,
-                        app_radar: state
-                            .app_radar_enabled
-                            .load(Ordering::Relaxed)
-                            .then(|| Arc::clone(&state.app_radar)),
-                        event_tx: state.event_tx.clone(),
-                    })
-                } else {
-                    None
-                };
-                let chained = ChainedIncomingBody::new(prefix, next_frame, remainder);
-                let proxy_body = ProxyBody::tee_chained(TeeBody::new_response_with_sse(
-                    chained,
-                    Arc::clone(&state.store),
-                    flow_id,
-                    finish_ctx,
-                    None,
-                ));
-                return Ok(Response::from_parts(res_parts, proxy_body));
-            }
-        }
-    }
 
     let res_exceeds_bp_limit = declared_content_length(&res_parts.headers)
         .is_some_and(|len| len > MAX_BREAKPOINT_BODY_BYTES as u64);
@@ -4748,10 +4417,11 @@ fn finish_synthetic_flow(
         false,
     ) {
         if state.app_radar_enabled.load(Ordering::Relaxed)
-            && let Some(pid) = summary.client_pid
+            && (summary.client_pid.is_some() || summary.client_app_id.is_some())
         {
-            state.app_radar.record_flow_bytes(
-                pid,
+            state.app_radar.record_flow_bytes_with_app(
+                summary.client_pid.unwrap_or(0),
+                summary.client_app_id.as_deref(),
                 summary.req_body_bytes.max(1),
                 summary.res_body_bytes.max(1),
             );
@@ -5203,16 +4873,14 @@ fn is_self_loop_target(
 }
 
 pub(crate) fn is_self_loop(host: &str, port: u16, state: &ProxyRuntimeState) -> bool {
-    let lan_port = state.mobile.lan_listen_port();
-    let lan_ips = state.mobile.lan_ip_addrs();
     is_self_loop_target_with_lan_ips(
         host,
         port,
         state.proxy_ipv4_addr.port(),
         state.proxy_ipv6_addr.map(|a| a.port()),
         state.control_addr.port(),
-        lan_port,
-        &lan_ips,
+        None,
+        &[],
     )
 }
 
@@ -5221,8 +4889,7 @@ pub(crate) fn is_peer_self_loop(stream: &TcpStream, state: &ProxyRuntimeState) -
         return false;
     };
     let canonical = peer.ip().to_canonical();
-    let lan_ips = state.mobile.lan_ip_addrs();
-    if !(canonical.is_loopback() || canonical.is_unspecified() || lan_ips.contains(&canonical)) {
+    if !(canonical.is_loopback() || canonical.is_unspecified()) {
         return false;
     }
     is_netpane_local_port(
@@ -5230,7 +4897,7 @@ pub(crate) fn is_peer_self_loop(stream: &TcpStream, state: &ProxyRuntimeState) -
         state.proxy_ipv4_addr.port(),
         state.proxy_ipv6_addr.map(|a| a.port()),
         state.control_addr.port(),
-        state.mobile.lan_listen_port(),
+        None,
     )
 }
 

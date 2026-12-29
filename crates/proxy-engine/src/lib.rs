@@ -1,9 +1,6 @@
 pub mod app_radar;
-pub mod compose;
 pub mod control;
 pub mod interceptors;
-pub mod mcp;
-pub mod mobile;
 pub mod probe;
 pub mod proxy;
 pub mod rules_persist;
@@ -23,12 +20,10 @@ use std::sync::{Arc, Mutex};
 use arc_swap::{ArcSwap, ArcSwapOption};
 use flow_store::{FlowStore, FlowStoreError, StoreConfig};
 use proxy_domain::{
-    BreakpointResolution, BreakpointsSnapshot, CaCertStatus, ComposeRequestSpec,
-    ComposeResponseResult, EngineInfo, FlowFilterQuery, FlowQueryResponse, FlowRowSummary,
-    McpServerStatus, MobilePortalStatus, RuleEntry, RulesSnapshot, RuntimeDiscovery,
-    ScriptConsoleEntry, ScriptTestRequest, ScriptTestResponse, SystemProxyStatus,
-    TerminalEnvBundle, ThrottleProfile, UpdateBreakpointSettingsRequest, UpstreamProxyConfig,
-    WaitForFlowRequest,
+    BreakpointResolution, BreakpointsSnapshot, CaCertStatus, EngineInfo, FlowFilterQuery,
+    FlowQueryResponse, FlowRowSummary, RuleEntry, RulesSnapshot, RuntimeDiscovery,
+    SystemProxyStatus, TerminalEnvBundle, ThrottleProfile, UpdateBreakpointSettingsRequest,
+    UpstreamProxyConfig,
 };
 use rustls::KeyLog;
 use tokio::net::TcpListener;
@@ -40,9 +35,6 @@ use crate::control::{
     resolve_runtime_dir, run_control_listener, write_runtime_discovery_atomic,
 };
 use crate::interceptors::breakpoints::{BreakpointManager, BreakpointResolveError};
-use crate::interceptors::script_js::ScriptEngine;
-use crate::mcp::{McpRuntimeMetrics, WaitForFlowResponse};
-use crate::mobile::MobileLanManager;
 use crate::proxy::{ProxyRuntimeState, UpstreamPool, now_unix_ms, run_proxy_listener};
 use crate::rules_table::RuleTableStore;
 use crate::sysproxy::{PinnedHostsStore, SystemProxyManager};
@@ -288,8 +280,6 @@ impl ProxyServer {
             config.initial_rules,
         ));
         let breakpoints = Arc::new(BreakpointManager::new());
-        let scripts = Arc::new(ScriptEngine::new());
-        let mobile = Arc::new(MobileLanManager::new());
         let upstream_pool = Arc::new(UpstreamPool::new());
 
         let auth_token = generate_auth_token()?;
@@ -329,8 +319,6 @@ impl ProxyServer {
             ca,
             rules,
             breakpoints,
-            scripts,
-            mobile,
             throttle: Arc::new(ArcSwap::from_pointee(ThrottleProfile::default())),
             throttle_notify: Arc::new(tokio::sync::Notify::new()),
             upstream_tls_config_h2,
@@ -350,7 +338,6 @@ impl ProxyServer {
             control_addr: bound.control_addr,
             runtime_dir,
             runtime_file: runtime_file.clone(),
-            mcp_metrics: McpRuntimeMetrics::default(),
             auth_token,
             version,
             started_at_ms,
@@ -560,35 +547,6 @@ impl ProxyServer {
             .store(paused, std::sync::atomic::Ordering::Relaxed);
     }
 
-    pub async fn send_composed_request(
-        &self,
-        spec: ComposeRequestSpec,
-    ) -> Result<ComposeResponseResult, String> {
-        compose::execute_composed_request(&self.state, spec)
-            .await
-            .map_err(|err| err.to_string())
-    }
-
-    pub async fn wait_for_flow(&self, req: WaitForFlowRequest) -> WaitForFlowResponse {
-        mcp::wait_for_flow(&self.state, req).await
-    }
-
-    pub async fn handle_mcp_jsonrpc(
-        &self,
-        message: serde_json::Value,
-    ) -> Option<serde_json::Value> {
-        mcp::handle_mcp_jsonrpc(&self.state, message).await
-    }
-
-    #[must_use]
-    pub fn mcp_status(&self) -> McpServerStatus {
-        self.state.mcp_metrics.snapshot(&self.state)
-    }
-
-    pub fn clear_mcp_mocks(&self) -> (usize, RulesSnapshot) {
-        mcp::clear_agent_mocks_internal(&self.state)
-    }
-
     #[must_use]
     pub fn breakpoints_snapshot(&self) -> BreakpointsSnapshot {
         self.state.breakpoints.snapshot()
@@ -629,30 +587,54 @@ impl ProxyServer {
     }
 
     #[must_use]
-    pub fn script_logs(&self) -> Vec<ScriptConsoleEntry> {
-        self.state.scripts.logs.snapshot()
-    }
-
-    pub fn clear_script_logs(&self) {
-        self.state.scripts.logs.clear();
-    }
-
-    pub async fn test_script(&self, req: ScriptTestRequest) -> ScriptTestResponse {
-        self.state.scripts.test_script(req).await
-    }
-
-    #[must_use]
-    pub fn mobile_status(&self) -> MobilePortalStatus {
-        self.state.mobile_status()
-    }
-
-    pub async fn set_mobile_allow_remote(&self, allow: bool) -> Result<MobilePortalStatus, String> {
-        self.state.set_mobile_allow_remote(allow).await
-    }
-
-    #[must_use]
     pub fn terminal_env_bundle(&self) -> TerminalEnvBundle {
         self.state.terminal_env_bundle()
+    }
+
+    pub async fn handle_transparent_stream<S>(
+        &self,
+        stream: S,
+        target_host: String,
+        target_port: u16,
+        source_app_id: Option<String>,
+        source_pid: Option<u32>,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        proxy::run_transparent_stream(
+            stream,
+            target_host,
+            target_port,
+            source_app_id,
+            source_pid,
+            Arc::clone(&self.state),
+            self.state.shutdown_tx.subscribe(),
+        )
+        .await;
+    }
+
+    pub fn spawn_transparent_stream<S>(
+        &self,
+        stream: S,
+        target_host: String,
+        target_port: u16,
+        source_app_id: Option<String>,
+        source_pid: Option<u32>,
+    ) -> JoinHandle<()>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
+        let state = Arc::clone(&self.state);
+        let shutdown = self.state.shutdown_tx.subscribe();
+        tokio::spawn(proxy::run_transparent_stream(
+            stream,
+            target_host,
+            target_port,
+            source_app_id,
+            source_pid,
+            state,
+            shutdown,
+        ))
     }
 
     #[must_use]
@@ -690,7 +672,6 @@ impl ProxyServer {
 
     async fn finish_shutdown(&mut self) {
         let _ = self.state.breakpoints.resume_all("forward");
-        self.state.mobile.shutdown_sync();
         self.state.disable_system_proxy_cleanly();
         let handles = std::mem::take(&mut self.tasks);
         for handle in handles {
@@ -704,7 +685,6 @@ impl ProxyServer {
 impl Drop for ProxyServer {
     fn drop(&mut self) {
         let _ = self.state.shutdown_tx.send(true);
-        self.state.mobile.shutdown_sync();
         if !self.cleaned_up {
             self.state.disable_system_proxy_cleanly();
             remove_runtime_discovery(&self.runtime_file);

@@ -31,6 +31,7 @@ if args.count >= 2 && args[1] == "watchdog" {
     exit(code)
 }
 
+#if DEBUG || NETPANE_UI_VERIFY
 if let idx = args.firstIndex(of: "--ui-verify-screenshots"), idx + 1 < args.count {
     let outDir = args[idx + 1]
     MainActor.assumeIsolated {
@@ -40,3 +41,6 @@ if let idx = args.firstIndex(of: "--ui-verify-screenshots"), idx + 1 < args.coun
 } else {
     NetpaneApp.main()
 }
+#else
+NetpaneApp.main()
+#endif

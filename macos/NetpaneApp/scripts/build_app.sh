@@ -36,8 +36,15 @@ rm -rf "$DIST_APP"
 mkdir -p "$DIST_APP/Contents/MacOS" "$DIST_APP/Contents/Resources"
 cp "$SWIFT_BIN" "$DIST_APP/Contents/MacOS/Netpane"
 chmod +x "$DIST_APP/Contents/MacOS/Netpane"
-cp "$APP_DIR/Info.plist" "$DIST_APP/Contents/Info.plist"
-cp "$APP_DIR/Resources/"* "$DIST_APP/Contents/Resources/"
+sed \
+    -e 's/\$(EXECUTABLE_NAME)/Netpane/g' \
+    -e 's/\$(PRODUCT_BUNDLE_IDENTIFIER)/dev.hino.netpane.direct/g' \
+    -e 's/\$(PRODUCT_NAME)/Netpane/g' \
+    -e 's/\$(MARKETING_VERSION)/1.0.1/g' \
+    -e 's/\$(CURRENT_PROJECT_VERSION)/101/g' \
+    "$APP_DIR/Info-Direct.plist" > "$DIST_APP/Contents/Info.plist"
+plutil -lint "$DIST_APP/Contents/Info.plist" >/dev/null
+find "$APP_DIR/Resources" -maxdepth 1 -type f -exec cp {} "$DIST_APP/Contents/Resources/" \;
 
 # Ad-hoc sign cleanly (or use NETPANE_CODESIGN_IDENTITY if provided).
 SIGN_ID="${NETPANE_CODESIGN_IDENTITY:--}"

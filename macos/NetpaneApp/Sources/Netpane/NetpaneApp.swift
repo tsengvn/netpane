@@ -103,6 +103,9 @@ struct NetpaneApp: App {
                 openSettings()
             }
         )
+        state.onOpenSettingsRequested = { [weak windowCoordinator] _ in
+            windowCoordinator?.openSettingsWindow()
+        }
         appDelegate.onTerminate = { [weak state] in
             state?.shutdown()
         }
@@ -183,6 +186,11 @@ struct NetpaneCommands: Commands {
             Button("Direct Connection (No Upstream)") {
                 state.deactivateProxyToDirect()
             }
+
+            Button("Copy Terminal Proxy Env") {
+                state.copyTerminalProxyEnv()
+            }
+            .keyboardShortcut("e", modifiers: [.shift, .command])
 
             ForEach(Array(state.profiles.prefix(9).enumerated()), id: \.element.id) { index, profile in
                 Button(profile.name) {

@@ -397,6 +397,48 @@ impl CertificateAuthority {
         write_file_bytes(out_path, self.cert_pem.as_bytes(), false)
     }
 
+    /// Generate a fresh ephemeral leaf certificate (24-hour validity, unique serial, `ServerAuth`)
+    /// signed by this Root CA for real OS Keychain trust verification (`SecTrustEvaluateWithError`).
+    /// Returns `(leaf_der, root_ca_der)`.
+    pub fn generate_ephemeral_verify_cert_der(
+        &self,
+        host: &str,
+    ) -> Result<(Vec<u8>, Vec<u8>), TlsError> {
+        let normalized = {
+            let candidate = normalize_cert_host(host);
+            if candidate.is_empty() {
+                "verify.netpane.local".to_string()
+            } else {
+                candidate
+            }
+        };
+
+        let mut params = CertificateParams::default();
+        params.serial_number = Some(self.next_unique_serial(&normalized, Some("verify")));
+
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, normalized.clone());
+        params.distinguished_name = dn;
+        params.is_ca = IsCa::NoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+
+        let now = OffsetDateTime::now_utc();
+        params.not_before = now - TimeDuration::hours(1);
+        params.not_after = now + TimeDuration::hours(23);
+        params.subject_alt_names = vec![host_to_san(&normalized)?];
+
+        let leaf_cert = params
+            .signed_by(&self.leaf_key_pair, &self.ca_cert, &self.ca_key_pair)
+            .map_err(|e| {
+                TlsError::CertGeneration(format!(
+                    "failed to sign ephemeral verify cert for '{normalized}': {e}"
+                ))
+            })?;
+
+        Ok((leaf_cert.der().to_vec(), self.ca_der.as_ref().to_vec()))
+    }
+
     /// Mint or retrieve a cached leaf `CertifiedKey` for `host` with singleflight coalescing.
     pub async fn mint_leaf_certified_key(&self, host: &str) -> Result<Arc<CertifiedKey>, TlsError> {
         let bundle = self.get_or_mint_leaf_bundle(host, None).await?;
@@ -927,6 +969,32 @@ mod tests {
                 server_res.err()
             );
         }
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn ephemeral_verify_cert_signed_by_root_ca_with_san() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let dir = temp_ca_dir("verify-cert")?;
+        let ca = CertificateAuthority::load_or_generate(&dir)?;
+
+        let (leaf1, root1) = ca.generate_ephemeral_verify_cert_der("verify.netpane.local")?;
+        let (leaf2, root2) = ca.generate_ephemeral_verify_cert_der("")?;
+        assert_eq!(root1, ca.ca_der());
+        assert_eq!(root2, ca.ca_der());
+
+        let parsed1 = CertificateParams::from_ca_cert_der(&CertificateDer::from(leaf1.as_slice()))?;
+        let parsed2 = CertificateParams::from_ca_cert_der(&CertificateDer::from(leaf2.as_slice()))?;
+        let expected_san =
+            SanType::DnsName(Ia5String::try_from("verify.netpane.local".to_string())?);
+        assert!(parsed1.subject_alt_names.contains(&expected_san));
+        assert!(parsed2.subject_alt_names.contains(&expected_san));
+
+        let serial1 = parsed1.serial_number.as_ref().ok_or("missing serial1")?;
+        let serial2 = parsed2.serial_number.as_ref().ok_or("missing serial2")?;
+        assert_ne!(serial1.to_bytes(), serial2.to_bytes());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

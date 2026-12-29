@@ -575,6 +575,7 @@ mod tests {
             stream_kind: None,
             stream_frame_count: 0,
             client_pid: None,
+            client_app_id: None,
         }
     }
 

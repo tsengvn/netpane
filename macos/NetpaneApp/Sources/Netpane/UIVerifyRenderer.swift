@@ -1,3 +1,4 @@
+#if DEBUG || NETPANE_UI_VERIFY
 import AppKit
 import Foundation
 import NetpaneCore
@@ -38,10 +39,20 @@ enum UIVerifyRenderer {
         render(view: addSheet, size: NSSize(width: 600, height: 472), to: outURL.appendingPathComponent("03_add_test_proxy_sheet.png"))
 
         let settings = SettingsView(state: state, windowCoordinator: coordinator)
-        render(view: settings, size: NSSize(width: 520, height: 440), to: outURL.appendingPathComponent("04_settings_window.png"))
+        render(view: settings, size: NSSize(width: 520, height: 480), to: outURL.appendingPathComponent("04_settings_window.png"))
+
+        let masState = AppState(vault: vault, distributionMode: .mas)
+        masState.seedForUIVerification(masUntrustedCA: true)
+        let masTrustSheet = SettingsView(
+            state: masState,
+            windowCoordinator: coordinator,
+            initialTab: 1,
+            distributionMode: .mas
+        )
+        render(view: masTrustSheet, size: NSSize(width: 520, height: 480), to: outURL.appendingPathComponent("05_mas_ca_trust_sheet.png"))
 
         try? FileManager.default.removeItem(at: tmpVaultDir)
-        print("Rendered 4 Retina 2x UI verification screenshots to \(outURL.path)")
+        print("Rendered 5 Retina 2x UI verification screenshots to \(outURL.path)")
         return 0
     }
 
@@ -101,3 +112,4 @@ enum UIVerifyRenderer {
         }
     }
 }
+#endif

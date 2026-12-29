@@ -98,6 +98,11 @@ final class AppState: ObservableObject {
     let engine = NetpaneEngineClient()
     let vault: ProfileVault
     let batcher = FlowBatcher()
+    let distributionMode: NetpaneDistributionMode
+    let bookmarkStore: SecurityScopedBookmarkStore
+    let proxyManager = TransparentProxyManagerController()
+    lazy var transport = HybridMASEngineTransport(localEngine: engine)
+    var onOpenSettingsRequested: ((Int) -> Void)?
 
     // Core Engine Status
     @Published var proxyPort: UInt16 = 9090
@@ -109,6 +114,10 @@ final class AppState: ObservableObject {
     @Published var mapRulesEnabled: Bool = true
     @Published var appRadarEnabled: Bool = false
     @Published var statusError: String?
+    @Published var requestedSettingsTab: Int?
+    @Published var caTrustFeedback: String?
+    @Published var caGuidanceAmberNote: String?
+    @Published var copiedTerminalEnvBanner: String?
 
     // Profiles
     @Published var profiles: [ProxyProfile] = []
@@ -122,7 +131,16 @@ final class AppState: ObservableObject {
     @Published var selectedStreamFrames: [StreamFrameDTO] = []
     @Published var searchText: String = ""
     @Published var statusFilter: FlowStatusFilter = .all
-    @Published var selectedAppFilter: AppRadarDisplayItem?
+    @Published var selectedAppFilter: AppRadarDisplayItem? {
+        didSet {
+            guard distributionMode == .mas, !isDemoMode, oldValue != selectedAppFilter else { return }
+            let signingID = selectedAppFilter?.bundleID
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.transport.setSoloApp(signingID: signingID, controller: self.proxyManager)
+            }
+        }
+    }
     @Published var totalFlowCount: Int = 0
     @Published var searchFieldFocusNonce: Int = 0
 
@@ -154,11 +172,12 @@ final class AppState: ObservableObject {
     @Published var menuBarStatusMessage: String?
 
     private var pollTimer: Timer?
-    private var appMetadataCache: [UInt32: (name: String, bundleID: String?, path: String?, cachedAt: Date)] = [:]
-    private var iconCache: [UInt32: NSImage] = [:]
+    private var appMetadataCache: [String: (name: String, bundleID: String?, path: String?, cachedAt: Date)] = [:]
+    private var iconCache: [String: NSImage] = [:]
     private var isDemoMode: Bool = false
     private var hasBooted: Bool = false
     private var refreshInFlight: Bool = false
+    private var isHandingOffToExtension: Bool = false
 
     var activeProfile: ProxyProfile? {
         profiles.first { $0.id == activeProfileID }
@@ -182,27 +201,48 @@ final class AppState: ObservableObject {
         return allFlows.first { $0.id == id }
     }
 
-    init(vault: ProfileVault? = nil) {
+    init(
+        vault: ProfileVault? = nil,
+        distributionMode: NetpaneDistributionMode = .current,
+        bookmarkStore: SecurityScopedBookmarkStore? = nil
+    ) {
+        self.distributionMode = distributionMode
         self.vault = vault ?? ProfileVault(
             metadataURL: ProfileVault.defaultMetadataURL(),
             secretStore: SecretStoreFactory.makeDefault()
         )
+        self.bookmarkStore = bookmarkStore ?? SecurityScopedBookmarkStore()
         self.profiles = self.vault.list()
+        self.sslProxyingEnabled = distributionMode.defaultSslProxyingEnabled
+        self.proxyManager.onStatusChange = { [weak self] status in
+            guard let self, self.distributionMode == .mas, !self.isDemoMode, self.hasBooted else { return }
+            if status == .disconnected && !self.isHandingOffToExtension {
+                self.systemProxyEnabled = false
+                self.startLocalStandbyEngine()
+            } else if status == .connected {
+                self.systemProxyEnabled = true
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let snap = await self.transport.listRules(controller: self.proxyManager) {
+                        self.applyRulesSnapshot(snap)
+                    }
+                    await self.refreshCertStatusAsync()
+                }
+            }
+        }
     }
 
     func bootEngine(listenPort: UInt16 = 9090, startPolling: Bool = true) {
         guard !hasBooted else { return }
         hasBooted = true
         self.proxyPort = listenPort
-        let runtimeDir = ProcessInfo.processInfo.environment["NETPANE_RUNTIME_DIR"]
-        if engine.start(listenPort: listenPort, runtimeDir: runtimeDir, sslProxyingEnabled: true, loadPersistedRules: true) {
-            if let st = engine.status() {
-                applyStatus(st)
+        if distributionMode == .mas {
+            setenv("NETPANE_SANDBOXED", "1", 1)
+            for id in bookmarkStore.allRecords().keys {
+                _ = try? bookmarkStore.resolveAndSync(ruleID: id)
             }
-            if let snap = engine.listRules() {
-                applyRulesSnapshot(snap)
-            }
-            refreshCertStatus()
+        }
+        if startLocalStandbyEngine() {
             if startPolling {
                 self.startPolling()
             }
@@ -210,6 +250,35 @@ final class AppState: ObservableObject {
             hasBooted = false
             statusError = "Failed to start embedded Rust proxy on port \(listenPort)."
         }
+    }
+
+    @discardableResult
+    private func startLocalStandbyEngine() -> Bool {
+        let runtimeDir = ProcessInfo.processInfo.environment["NETPANE_RUNTIME_DIR"]
+            ?? (distributionMode == .mas ? AppGroupStorage.containerURL().path : nil)
+        let caDir = distributionMode == .mas ? AppGroupStorage.caDirectory().path : nil
+        guard engine.start(
+            listenPort: proxyPort,
+            runtimeDir: runtimeDir,
+            caDir: caDir,
+            sslProxyingEnabled: sslProxyingEnabled,
+            loadPersistedRules: true
+        ) else {
+            return false
+        }
+        engine.setAppRadarEnabled(appRadarEnabled)
+        engine.setCapturePaused(capturePaused)
+        if let active = activeProfile {
+            _ = engine.setUpstreamProxy(vault.resolveDTO(for: active))
+        }
+        if let st = engine.status() {
+            applyStatus(st)
+        }
+        if let snap = engine.listRules() {
+            applyRulesSnapshot(snap)
+        }
+        refreshCertStatus()
+        return true
     }
 
     func shutdown() {
@@ -230,10 +299,46 @@ final class AppState: ObservableObject {
     func refreshTick() {
         guard !isDemoMode, !refreshInFlight else { return }
         refreshInFlight = true
-        let eng = self.engine
         let radarOn = self.appRadarEnabled
         let selectedID = self.selectedFlowID
 
+        if distributionMode == .mas && proxyManager.isConnected {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.refreshInFlight = false }
+                let status = await self.transport.status(controller: self.proxyManager)
+                let rows = await self.transport.queryFlows(limit: 250, controller: self.proxyManager)
+                let radar = radarOn ? await self.transport.appRadarSnapshot(controller: self.proxyManager) : []
+                var frames: [StreamFrameDTO]?
+                if let sid = selectedID,
+                   let flow = rows.first(where: { $0.id == sid }),
+                   flow.isStream {
+                    frames = await self.transport.getStreamFrames(flowID: sid, controller: self.proxyManager)?.frames
+                }
+                await self.batcher.enqueue(rows)
+                let drained = await self.batcher.drainSorted()
+                if let status {
+                    self.applyStatus(status)
+                    self.systemProxyEnabled = true
+                }
+                if rows.isEmpty && !self.allFlows.isEmpty {
+                    self.allFlows = []
+                } else if !drained.isEmpty {
+                    self.allFlows = drained
+                }
+                if self.selectedFlowID == nil, let first = self.allFlows.first {
+                    self.selectFlow(first.id)
+                } else if let frames {
+                    self.selectedStreamFrames = frames
+                }
+                if self.appRadarEnabled {
+                    self.refreshAppRadarDisplay(radar)
+                }
+            }
+            return
+        }
+
+        let eng = self.engine
         Task.detached(priority: .utility) { [weak self] in
             let status = eng.status()
             let rows = eng.queryFlows(limit: 250)
@@ -297,6 +402,42 @@ final class AppState: ObservableObject {
             watchdogActive = enabled
             return
         }
+        if distributionMode == .mas {
+            if enabled {
+                let port = proxyPort
+                let ssl = sslProxyingEnabled
+                let radar = appRadarEnabled
+                let upstream = activeProfile.map { vault.resolveDTO(for: $0) }
+                isHandingOffToExtension = true
+                // Free the local standby listener so NetpaneProxyExtension.appex can bind cleanly.
+                engine.stop()
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    defer { self.isHandingOffToExtension = false }
+                    let res = await self.proxyManager.enableSystemCapture(
+                        listenPort: port,
+                        sslProxyingEnabled: ssl,
+                        appRadarEnabled: radar,
+                        upstreamProxy: upstream
+                    )
+                    switch res {
+                    case .success:
+                        self.systemProxyEnabled = true
+                    case .failure(let err):
+                        self.systemProxyEnabled = false
+                        self.statusError = err.localizedDescription
+                        _ = self.startLocalStandbyEngine()
+                    }
+                }
+            } else {
+                proxyManager.disableSystemCapture()
+                systemProxyEnabled = false
+                if !proxyManager.isConnected {
+                    _ = startLocalStandbyEngine()
+                }
+            }
+            return
+        }
         let eng = self.engine
         Task.detached(priority: .userInitiated) { [weak self] in
             let result = eng.setSystemProxy(enabled: enabled)
@@ -318,6 +459,19 @@ final class AppState: ObservableObject {
         honorSystemBypass = enabled
         guard !isDemoMode else { return }
         let ssl = sslProxyingEnabled
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let snap = await self.transport.updateSslSettings(
+                    sslEnabled: ssl,
+                    honorSystemBypass: enabled,
+                    controller: self.proxyManager
+                ) {
+                    self.applyRulesSnapshot(snap)
+                }
+            }
+            return
+        }
         let eng = self.engine
         Task.detached(priority: .userInitiated) { [weak self] in
             let snap = eng.updateSslSettings(sslEnabled: ssl, honorSystemBypass: enabled)
@@ -330,15 +484,37 @@ final class AppState: ObservableObject {
 
     func toggleCapturePaused() {
         capturePaused.toggle()
-        if !isDemoMode {
-            engine.setCapturePaused(capturePaused)
+        guard !isDemoMode else { return }
+        let paused = capturePaused
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.transport.setCapturePaused(paused, controller: self.proxyManager)
+            }
+        } else {
+            engine.setCapturePaused(paused)
         }
     }
 
     func toggleSslProxying() {
         let next = !sslProxyingEnabled
+        if next && distributionMode == .mas && certStatus?.trusted_in_os != true {
+            caGuidanceAmberNote = "Trust Netpane Root CA in Keychain Access before enabling HTTPS decryption."
+            requestedSettingsTab = 1
+            onOpenSettingsRequested?(1)
+            return
+        }
+        caGuidanceAmberNote = nil
         sslProxyingEnabled = next
-        if !isDemoMode, let snap = engine.setSslProxying(enabled: next) {
+        guard !isDemoMode else { return }
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let snap = await self.transport.setSslProxying(next, controller: self.proxyManager) {
+                    self.applyRulesSnapshot(snap)
+                }
+            }
+        } else if let snap = engine.setSslProxying(enabled: next) {
             applyRulesSnapshot(snap)
         }
     }
@@ -346,7 +522,15 @@ final class AppState: ObservableObject {
     func toggleMapRulesEnabled() {
         let next = !mapRulesEnabled
         mapRulesEnabled = next
-        if !isDemoMode, let snap = engine.setMapRulesEnabled(next) {
+        guard !isDemoMode else { return }
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let snap = await self.transport.setMapRulesEnabled(next, controller: self.proxyManager) {
+                    self.applyRulesSnapshot(snap)
+                }
+            }
+        } else if let snap = engine.setMapRulesEnabled(next) {
             applyRulesSnapshot(snap)
         }
     }
@@ -354,7 +538,14 @@ final class AppState: ObservableObject {
     func toggleAppRadar(_ enabled: Bool) {
         appRadarEnabled = enabled
         if !isDemoMode {
-            engine.setAppRadarEnabled(enabled)
+            if distributionMode == .mas {
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.transport.setAppRadarEnabled(enabled, controller: self.proxyManager)
+                }
+            } else {
+                engine.setAppRadarEnabled(enabled)
+            }
         }
         if !enabled {
             activeApps = []
@@ -370,16 +561,39 @@ final class AppState: ObservableObject {
         selectedFlowDetail = nil
         selectedStreamFrames = []
         totalFlowCount = 0
-        if !isDemoMode {
+        guard !isDemoMode else { return }
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.transport.clearFlows(controller: self.proxyManager)
+            }
+        } else {
             engine.clearFlows()
         }
     }
 
     func selectFlow(_ id: UInt64) {
         selectedFlowID = id
-        if !isDemoMode {
+        guard !isDemoMode else { return }
+        let isStream = allFlows.first(where: { $0.id == id })?.isStream ?? false
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let detail = await self.transport.getFlowDetail(flowID: id, controller: self.proxyManager)
+                let frames: [StreamFrameDTO]
+                if isStream {
+                    frames = await self.transport.getStreamFrames(flowID: id, controller: self.proxyManager)?.frames ?? []
+                } else {
+                    frames = []
+                }
+                if self.selectedFlowID == id {
+                    self.selectedFlowDetail = detail
+                    self.selectedStreamFrames = frames
+                }
+            }
+        } else {
             selectedFlowDetail = engine.getFlowDetail(flowID: id)
-            if let flow = allFlows.first(where: { $0.id == id }), flow.isStream {
+            if isStream {
                 selectedStreamFrames = engine.getStreamFrames(flowID: id)?.frames ?? []
             } else {
                 selectedStreamFrames = []
@@ -389,15 +603,27 @@ final class AppState: ObservableObject {
 
     func activateProfile(_ profile: ProxyProfile) {
         activeProfileID = profile.id
-        if !isDemoMode {
-            let dto = vault.resolveDTO(for: profile)
+        guard !isDemoMode else { return }
+        let dto = vault.resolveDTO(for: profile)
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.transport.setUpstreamProxy(dto, controller: self.proxyManager)
+            }
+        } else {
             _ = engine.setUpstreamProxy(dto)
         }
     }
 
     func deactivateProxyToDirect() {
         activeProfileID = nil
-        if !isDemoMode {
+        guard !isDemoMode else { return }
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.transport.setUpstreamProxy(nil, controller: self.proxyManager)
+            }
+        } else {
             _ = engine.setUpstreamProxy(nil)
         }
     }
@@ -525,6 +751,25 @@ final class AppState: ObservableObject {
             return
         }
 
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch await self.transport.upsertRule(entry, controller: self.proxyManager) {
+                case .success(let snap):
+                    self.applyRulesSnapshot(snap)
+                    self.ruleSaveBanner = "Rule saved"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                        if self?.ruleSaveBanner == "Rule saved" {
+                            self?.ruleSaveBanner = nil
+                        }
+                    }
+                case .failure(let err):
+                    self.ruleSaveBanner = "Error: \(err.message)"
+                }
+            }
+            return
+        }
+
         switch engine.upsertRule(entry) {
         case .success(let snap):
             applyRulesSnapshot(snap)
@@ -545,27 +790,63 @@ final class AppState: ObservableObject {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
-            editingLocalPath = url.path
+            let targetRuleID = editingRuleID.trimmingCharacters(in: .whitespaces).isEmpty
+                ? "map-\(UUID().uuidString.prefix(8))"
+                : editingRuleID
+            editingRuleID = targetRuleID
             editingMode = .localFile
+            if distributionMode == .mas {
+                do {
+                    let record = try bookmarkStore.registerFile(url: url, forRuleID: targetRuleID)
+                    editingLocalPath = bookmarkStore.stagedFileURL(for: record).path
+                    ruleSaveBanner = "Staged local file securely for sandboxed proxy."
+                } catch {
+                    ruleSaveBanner = "Error: \(error.localizedDescription)"
+                }
+            } else {
+                editingLocalPath = url.path
+            }
         }
     }
 
     func deleteRule(id: String) {
+        bookmarkStore.deleteRule(ruleID: id)
         if isDemoMode {
             rules.removeAll { $0.id == id }
             activeMapRuleCount = rules.filter { $0.enabled && $0.isMapRule }.count
             return
         }
-        if let snap = engine.deleteRule(id: id) {
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let snap = await self.transport.deleteRule(id: id, controller: self.proxyManager) {
+                    self.applyRulesSnapshot(snap)
+                }
+            }
+        } else if let snap = engine.deleteRule(id: id) {
             applyRulesSnapshot(snap)
         }
     }
 
     func refreshCertStatus() {
+        if distributionMode == .mas && proxyManager.isConnected {
+            Task { @MainActor [weak self] in
+                await self?.refreshCertStatusAsync()
+            }
+            return
+        }
         certStatus = engine.certStatus()
     }
 
+    private func refreshCertStatusAsync() async {
+        certStatus = await transport.certStatus(controller: proxyManager)
+    }
+
     func installRootCA() {
+        if distributionMode == .mas {
+            exportAndOpenRootCA()
+            return
+        }
         switch engine.installCA() {
         case .success(let msg):
             menuBarStatusMessage = msg
@@ -575,7 +856,125 @@ final class AppState: ObservableObject {
         }
     }
 
+    func exportAndOpenRootCA() {
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let dto = await self.transport.generateVerifyCert(controller: self.proxyManager)
+                self.presentExportRootCAPanel(verifyDTO: dto)
+            }
+            return
+        }
+        presentExportRootCAPanel(verifyDTO: engine.generateEphemeralVerifyCert())
+    }
+
+    private func presentExportRootCAPanel(verifyDTO: EphemeralVerifyCertDTO?) {
+        let rootDER: Data?
+        if let dto = verifyDTO,
+           let decoded = Data(base64Encoded: dto.root_ca_der_base64) {
+            rootDER = decoded
+        } else if let derPath = certStatus?.cert_der_path {
+            rootDER = try? Data(contentsOf: URL(fileURLWithPath: derPath))
+        } else {
+            rootDER = nil
+        }
+
+        guard let cerData = rootDER else {
+            caTrustFeedback = "Root CA certificate is not yet available."
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Netpane-Local-Root-CA.cer"
+        if panel.runModal() == .OK, let destURL = panel.url {
+            do {
+                try cerData.write(to: destURL, options: .atomic)
+                caTrustFeedback = "Exported \(destURL.lastPathComponent). Opening Keychain Access…"
+                let keychainApp = URL(fileURLWithPath: "/System/Applications/Utilities/Keychain Access.app")
+                NSWorkspace.shared.open([destURL], withApplicationAt: keychainApp, configuration: NSWorkspace.OpenConfiguration()) { _, err in
+                    if err != nil {
+                        NSWorkspace.shared.open(destURL)
+                    }
+                }
+            } catch {
+                caTrustFeedback = "Failed to export Root CA: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func verifyRootCATrustStatus() {
+        guard !isDemoMode else {
+            let trusted = certStatus?.trusted_in_os ?? false
+            caTrustFeedback = trusted
+                ? "Verified via SecTrustEvaluateWithError for verify.netpane.local."
+                : "Root CA is not marked Always Trust in Keychain Access yet."
+            return
+        }
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let dto = await self.transport.generateVerifyCert(
+                    host: RootCATrustVerifier.defaultVerifyHost,
+                    controller: self.proxyManager
+                )
+                self.applyVerifyCertResult(dto)
+            }
+            return
+        }
+        applyVerifyCertResult(engine.generateEphemeralVerifyCert(host: RootCATrustVerifier.defaultVerifyHost))
+    }
+
+    private func applyVerifyCertResult(_ dto: EphemeralVerifyCertDTO?) {
+        guard let dto else {
+            caTrustFeedback = "Unable to generate ephemeral verification certificate."
+            return
+        }
+        let result = RootCATrustVerifier.verify(using: dto)
+        caTrustFeedback = result.detail
+        if let existing = certStatus {
+            certStatus = CaCertStatusDTO(
+                exists: existing.exists,
+                cert_pem_path: existing.cert_pem_path,
+                cert_der_path: existing.cert_der_path,
+                subject_cn: existing.subject_cn,
+                fingerprint_sha256: existing.fingerprint_sha256,
+                not_after_unix: existing.not_after_unix,
+                trusted_in_os: result.trusted,
+                trust_detail: result.detail,
+                unknown_ca_hosts: existing.unknown_ca_hosts
+            )
+        }
+        if result.trusted {
+            caGuidanceAmberNote = nil
+        }
+    }
+
+    func copyTerminalProxyEnv() {
+        let snippet = TerminalEnvHelper.shellExportSnippet(port: proxyPort)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(snippet, forType: .string)
+        copiedTerminalEnvBanner = "Copied export ALL_PROXY / HTTP_PROXY / HTTPS_PROXY to clipboard."
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            if self?.copiedTerminalEnvBanner != nil {
+                self?.copiedTerminalEnvBanner = nil
+            }
+        }
+    }
+
     func exportHARWithSavePanel() {
+        if distributionMode == .mas {
+            Task { @MainActor [weak self] in
+                guard let self,
+                      let har = await self.transport.exportHAR(controller: self.proxyManager) else { return }
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "netpane-session.har"
+                if panel.runModal() == .OK, let url = panel.url {
+                    try? har.data(using: .utf8)?.write(to: url, options: .atomic)
+                }
+            }
+            return
+        }
         guard let har = engine.exportHAR() else { return }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "netpane-session.har"
@@ -585,7 +984,8 @@ final class AppState: ObservableObject {
     }
 
     func appIcon(for item: AppRadarDisplayItem) -> NSImage {
-        if let cached = iconCache[item.pid] {
+        let key = item.bundleID ?? "pid:\(item.pid)"
+        if let cached = iconCache[key] {
             return cached
         }
         let img: NSImage
@@ -593,6 +993,9 @@ final class AppState: ObservableObject {
             img = icon
         } else if let path = item.appPath, FileManager.default.fileExists(atPath: path) {
             img = NSWorkspace.shared.icon(forFile: path)
+        } else if let bundleID = item.bundleID,
+                  let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            img = NSWorkspace.shared.icon(forFile: appURL.path)
         } else {
             let symbolName: String
             let tint: NSColor
@@ -616,7 +1019,7 @@ final class AppState: ObservableObject {
                 .withSymbolConfiguration(cfg)
                 ?? NSImage(size: NSSize(width: 18, height: 18))
         }
-        iconCache[item.pid] = img
+        iconCache[key] = img
         return img
     }
 
@@ -627,18 +1030,29 @@ final class AppState: ObservableObject {
         let items: [AppRadarDisplayItem] = entries.prefix(8).map { entry in
             totalTx += entry.tx_bytes_per_sec
             totalRx += entry.rx_bytes_per_sec
-            let cached = appMetadataCache[entry.pid]
+            let cacheKey = entry.app_id ?? "pid:\(entry.pid)"
+            let cached = appMetadataCache[cacheKey]
             let meta: (name: String, bundleID: String?, path: String?, cachedAt: Date)
             if let c = cached, now.timeIntervalSince(c.cachedAt) < 30 {
                 meta = c
             } else {
-                let running = NSRunningApplication(processIdentifier: pid_t(entry.pid))
-                let rawName = running?.localizedName
+                let resolvedURL = entry.app_id.flatMap {
+                    NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+                }
+                let running = entry.pid > 0 ? NSRunningApplication(processIdentifier: pid_t(entry.pid)) : nil
+                let rawName = resolvedURL?.lastPathComponent
+                    ?? running?.localizedName
                     ?? entry.path.map { URL(fileURLWithPath: $0).lastPathComponent }
+                    ?? entry.app_id
                     ?? "PID \(entry.pid)"
                 let name = rawName.hasSuffix(".app") ? rawName : (running?.bundleURL?.lastPathComponent ?? rawName)
-                let newMeta = (name: name, bundleID: running?.bundleIdentifier, path: running?.bundleURL?.path ?? entry.path, cachedAt: now)
-                appMetadataCache[entry.pid] = newMeta
+                let newMeta = (
+                    name: name,
+                    bundleID: entry.app_id ?? running?.bundleIdentifier,
+                    path: resolvedURL?.path ?? running?.bundleURL?.path ?? entry.path,
+                    cachedAt: now
+                )
+                appMetadataCache[cacheKey] = newMeta
                 meta = newMeta
             }
             return AppRadarDisplayItem(
@@ -655,16 +1069,17 @@ final class AppState: ObservableObject {
         totalDownloadRateText = AppRadarDisplayItem.formatRate(totalRx)
     }
 
+    #if DEBUG || NETPANE_UI_VERIFY
     /// Populates realistic verification state for `--ui-verify-screenshots` (strictly isolated with mock env).
-    func seedForUIVerification() {
+    func seedForUIVerification(masUntrustedCA: Bool = false) {
         isDemoMode = true
         proxyPort = 9090
-        systemProxyEnabled = true
-        watchdogActive = true
+        systemProxyEnabled = !masUntrustedCA
+        watchdogActive = !masUntrustedCA
         capturePaused = false
-        sslProxyingEnabled = true
+        sslProxyingEnabled = !masUntrustedCA
         mapRulesEnabled = true
-        appRadarEnabled = true
+        appRadarEnabled = !masUntrustedCA
         totalFlowCount = 1420
 
         let sg = ProxyProfile(
@@ -744,7 +1159,7 @@ final class AppState: ObservableObject {
                 enabled: true,
                 priority: 90,
                 match_spec: MatchSpecDTO(host_glob: "cdn.hino.dev", path_glob: "/v1/config*"),
-                action: RuleActionDTO(kind: "map_local", status_code: 200, local_path: "/Users/dev/mocks/config.json")
+                action: RuleActionDTO(kind: "map_local", status_code: 200, local_path: "/tmp/mocks/config.json")
             ),
         ]
         activeMapRuleCount = 2
@@ -783,13 +1198,21 @@ final class AppState: ObservableObject {
             timing: FlowTimingDTO(dns_connect_ms: 14, ttfb_ms: 26, transfer_ms: 2, total_ms: 28)
         )
         certStatus = CaCertStatusDTO(
-            common_name: "Netpane Root CA",
+            exists: true,
+            cert_pem_path: "~/Library/Application Support/Netpane/ca/netpane-root-ca.pem",
+            cert_der_path: "~/Library/Application Support/Netpane/ca/netpane-root-ca.der",
+            subject_cn: "Netpane Root CA",
             fingerprint_sha256: "9b703aaf2d572e271bfc982dd9abf54009cd40238a7c12d9e41023f5a18c9012",
-            pem_path: "~/Library/Application Support/Netpane/ca/netpane-root-ca.pem",
-            der_path: "~/Library/Application Support/Netpane/ca/netpane-root-ca.der",
-            trusted: true,
-            trust_detail: "Trusted in macOS login keychain",
+            not_after_unix: 1_900_000_000,
+            trusted_in_os: !masUntrustedCA,
+            trust_detail: masUntrustedCA
+                ? "Not trusted yet. Follow steps 1 and 2 above, then verify."
+                : "Trusted in macOS login keychain",
             unknown_ca_hosts: []
         )
+        if masUntrustedCA {
+            caTrustFeedback = "Waiting for Always Trust in Keychain Access…"
+        }
     }
+    #endif
 }
